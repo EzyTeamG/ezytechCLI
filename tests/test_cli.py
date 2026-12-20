@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import stat
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from unittest import mock
+
+from ezytech import cli, client as client_module
+from ezytech.client import ApiError, Client, check_url
+from ezytech.store import CredentialStore, StoreError
+
+TOKEN = "ezt_" + "t" * 43
+WORKSPACE = "10000000-0000-4000-8000-000000000001"
+PROJECT = "20000000-0000-4000-8000-000000000001"
+SERVICE = "30000000-0000-4000-8000-000000000001"
+DEPLOYMENT = "40000000-0000-4000-8000-000000000001"
+IMAGE = "registry.example/app@sha256:" + "a" * 64
+BASE = f"/v1/workspaces/{WORKSPACE}"
+
+
+class FakeApi:
+    """A local server with scripted answers. Each route is a list consumed in order; the last repeats."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        self.routes: dict[tuple[str, str], list] = {
+            ("GET", "/v1/tools/self"): [(200, {
+                "email": "dev@example.test", "scope": "deploy", "label": "laptop", "source": "cli",
+                "expiresAt": "2030-01-01T00:00:00Z",
+                "workspace": {"workspaceId": WORKSPACE, "name": "Team", "role": "developer"}})],
+            ("GET", f"{BASE}/projects"): [(200, {"items": [
+                {"projectId": PROJECT, "name": "shop", "createdAt": "2026-01-01T00:00:00Z"}]})],
+            ("GET", f"{BASE}/projects/{PROJECT}/services"): [(200, {"items": [self.service()]})],
+        }
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def handle_any(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                path = self.path.split("?")[0]
+                outer.requests.append({"method": self.command, "path": self.path, "headers": dict(self.headers),
+                                       "body": json.loads(body) if body else None})
+                answers = outer.routes.get((self.command, path), [(404, {"code": "not_found", "message": "Not found."})])
+                answer = answers.pop(0) if len(answers) > 1 else answers[0]
+                if answer == "drop":
+                    self.connection.close()
+                    return
+                status, payload, *headers = answer
+                raw = payload if isinstance(payload, bytes) else b"" if payload is None else json.dumps(payload).encode()
+                self.send_response(status)
+                for name, value in (headers[0] if headers else {}).items():
+                    self.send_header(name, value)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            do_GET = do_POST = do_PUT = do_DELETE = handle_any
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_port}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def service(**changes) -> dict:
+        return {"serviceId": SERVICE, "projectId": PROJECT, "name": "web", "status": "running", "reason": None,
+                "activeDeploymentId": DEPLOYMENT, "containerPort": 8080, "healthPath": "/", **changes}
+
+    @staticmethod
+    def deployment(status="ready", **changes) -> dict:
+        return {"deploymentId": DEPLOYMENT, "revision": 3, "status": status, "reason": None, "replicas": 1,
+                "image": IMAGE, "createdAt": "2026-01-01T00:00:00Z", **changes}
+
+    def sent(self, method: str, path: str) -> list[dict]:
+        return [item for item in self.requests if item["method"] == method and item["path"].split("?")[0] == path]
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.api = FakeApi()
+        self.addCleanup(self.api.server.server_close)
+        self.addCleanup(self.api.server.shutdown)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.store = CredentialStore(Path(directory.name) / "ezytech" / "credentials.json")
+        for patcher in (
+            mock.patch.dict(os.environ, {"EZYTECH_API_URL": self.api.url, "EZYTECH_CONFIG_DIR": str(self.store.path.parent)}),
+            mock.patch.object(client_module.Client.__init__, "__kwdefaults__",
+                              {**client_module.Client.__init__.__kwdefaults__, "sleep": lambda _seconds: None}),
+            mock.patch.object(cli.webbrowser, "open"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        os.environ.pop("EZYTECH_TOKEN", None)
+
+    def run_cli(self, *argv: str, stdin: str | None = None, signed_in: bool = True) -> tuple[int, str, str]:
+        if signed_in:
+            self.store.save(TOKEN)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                mock.patch("sys.stdin", io.StringIO(stdin or "")):
+            code = cli.main(list(argv))
+        self.assertNotIn(TOKEN, out.getvalue() + err.getvalue())
+        return code, out.getvalue(), err.getvalue()
+
+    def test_login_waits_for_approval_and_saves_a_private_file(self):
+        self.api.routes[("POST", "/v1/tools/authorizations")] = [(201, {
+            "deviceCode": "d" * 43, "userCode": "BCDF-GHJK", "verificationUri": self.api.url + "/console/?connect=1",
+            "expiresIn": 600, "interval": 5})]
+        self.api.routes[("POST", "/v1/tools/token")] = [
+            (400, {"code": "authorization_pending", "message": "Waiting."}),
+            (400, {"code": "slow_down", "message": "Slower."}),
+            (200, {"accessToken": TOKEN, **self.api.routes[("GET", "/v1/tools/self")][0][1]})]
+        code, out, err = self.run_cli("login", "--read-only", "--name", "laptop", signed_in=False)
+        self.assertEqual(code, 0, err)
+        self.assertIn("BCDF-GHJK", err)
+        self.assertIn("Team", out)
+        self.assertEqual(self.store.load(), TOKEN)
+        if os.name == "posix":
+            self.assertEqual(stat.S_IMODE(self.store.path.stat().st_mode), 0o600)
+        self.assertEqual(self.api.sent("POST", "/v1/tools/authorizations")[0]["body"],
+                         {"source": "cli", "scope": "read", "label": "laptop"})
+        self.assertNotIn("Authorization", self.api.requests[0]["headers"])
+        self.assertNotIn("d" * 43, out + err)
+
+    def test_login_opens_only_the_api_site(self):
+        self.api.routes[("POST", "/v1/tools/authorizations")] = [(201, {
+            "deviceCode": "d", "userCode": "BCDF-GHJK", "verificationUri": "https://other.example/console/",
+            "expiresIn": 600, "interval": 5})]
+        self.api.routes[("POST", "/v1/tools/token")] = [(400, {"code": "access_denied", "message": "Declined."})]
+        code, _out, err = self.run_cli("login", signed_in=False)
+        self.assertEqual(code, 1)
+        self.assertIn("Declined.", err)
+        cli.webbrowser.open.assert_not_called()
+        self.assertFalse(self.store.path.exists())
+
+    def test_logout_removes_the_file_even_if_access_already_ended(self):
+        self.api.routes[("DELETE", "/v1/tools/self")] = [(401, {"code": "tool_credential_invalid", "message": "x"})]
+        self.assertEqual(self.run_cli("logout")[0], 0)
+        self.assertFalse(self.store.path.exists())
+
+    def test_commands_need_sign_in_and_explain_lost_access(self):
+        code, _out, err = self.run_cli("whoami", signed_in=False)
+        self.assertEqual(code, 1)
+        self.assertIn("ezytech login", err)
+        self.assertEqual(self.api.requests, [])
+        self.api.routes[("GET", "/v1/tools/self")] = [(401, {"code": "tool_credential_invalid", "message": "x", "requestId": "r"})]
+        code, _out, err = self.run_cli("--json", "whoami")
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(err)["error"]["code"], "tool_credential_invalid")
+
+    def test_a_lost_answer_is_retried_with_the_same_key(self):
+        path = f"{BASE}/services/{SERVICE}/deployments"
+        self.api.routes[("POST", path)] = ["drop", (502, b"<html>bad gateway</html>"), (202, self.api.deployment("queued"))]
+        code, _out, err = self.run_cli("deploy", "shop/web", "--image", IMAGE)
+        self.assertEqual(code, 0, err)
+        keys = {item["headers"]["Idempotency-Key"] for item in self.api.sent("POST", path)}
+        self.assertEqual((len(self.api.sent("POST", path)), len(keys)), (3, 1))
+
+    def test_a_refusal_is_not_retried(self):
+        path = f"{BASE}/services/{SERVICE}/deployments"
+        self.api.routes[("POST", path)] = [(503, {"code": "deployments_disabled", "message": "Disabled."})]
+        code, _out, err = self.run_cli("deploy", "shop/web", "--image", IMAGE)
+        self.assertEqual((code, len(self.api.sent("POST", path))), (1, 1))
+        self.assertIn("Disabled.", err)
+
+    def test_deploy_refuses_a_tag_before_sending(self):
+        code, _out, err = self.run_cli("deploy", "shop/web", "--image", "registry.example/app:latest")
+        self.assertEqual((code, self.api.requests), (1, []))
+        self.assertIn("digest", err)
+
+    def test_deploy_wait_reports_progress_and_failure(self):
+        path = f"{BASE}/services/{SERVICE}/deployments"
+        self.api.routes[("POST", path)] = [(202, self.api.deployment("queued"))]
+        self.api.routes[("GET", path)] = [
+            (200, {"items": [self.api.deployment("provisioning", reason="waiting_for_capacity")]}),
+            (200, {"items": [self.api.deployment("provisioning", reason="waiting_for_capacity")]}),
+            (200, {"items": [self.api.deployment("ready")]})]
+        code, out, _err = self.run_cli("deploy", "shop/web", "--image", IMAGE, "--wait")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("waiting for a server"), 1)
+        self.assertIn("ready", out)
+        self.api.routes[("GET", path)] = [(200, {"items": [self.api.deployment("failed", reason="workload_failed")]})]
+        code, _out, err = self.run_cli("deploy", "shop/web", "--image", IMAGE, "--wait")
+        self.assertEqual(code, 1)
+        self.assertIn("ezytech logs", err)
+
+    def test_logs_are_ordered_paged_and_free_of_terminal_codes(self):
+        path = f"{BASE}/deployments/{DEPLOYMENT}/logs"
+        line = lambda number: {"observedAt": "2026-01-01T00:00:00Z", "message": f"line {number} \x1b[2J\x1b]0;x\x07\r"}
+        self.api.routes[("GET", path)] = [
+            (200, {"items": [line(3), line(2)], "nextCursor": "2"}), (200, {"items": [line(1)], "nextCursor": None})]
+        code, out, _err = self.run_cli("logs", "shop/web")
+        self.assertEqual(code, 0)
+        self.assertLess(out.index("line 1"), out.index("line 3"))
+        self.assertFalse(set("\x1b\x07\r") & set(out))
+        self.assertIn("before=2", self.api.sent("GET", path)[1]["path"])
+
+    def test_variable_values_come_from_standard_input_and_are_not_printed(self):
+        path = f"{BASE}/services/{SERVICE}/variables/API_KEY"
+        self.api.routes[("PUT", path)] = [(204, None)]
+        code, out, err = self.run_cli("env", "set", "shop/web", "API_KEY", stdin="s3cret value\n")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.api.sent("PUT", path)[0]["body"], {"value": "s3cret value"})
+        self.assertNotIn("s3cret", out + err)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["env", "set", "shop/web", "API_KEY", "s3cret"])
+
+    def test_databases_use_a_short_token_and_hide_internal_references(self):
+        self.api.routes[("POST", "/v1/auth/access-tokens")] = [(200, {"access_token": "short", "expires_in": 60})]
+        self.api.routes[("GET", f"/v1/projects/{PROJECT}/databases")] = [(200, {"items": [{
+            "databaseId": DEPLOYMENT, "name": "main", "engine": "postgresql", "version": "18.7", "status": "ready",
+            "secretRef": "secret-ref:x"}]})]
+        code, out, err = self.run_cli("db", "list", "shop", "--json")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("secret-ref", out)
+        self.assertEqual(self.api.sent("GET", f"/v1/projects/{PROJECT}/databases")[0]["headers"]["Authorization"], "Bearer short")
+        self.api.routes[("GET", f"/v1/projects/{PROJECT}/databases")] = [(403, {"error": {"code": "insufficient_scope"}})]
+        self.assertIn("read-only", self.run_cli("db", "list", "shop")[2])
+
+    def test_domains_show_the_records_to_add(self):
+        self.api.routes[("POST", f"{BASE}/projects/{PROJECT}/domains")] = [(201, {
+            "hostname": "app.example.test", "status": "pending_validation", "reason": None,
+            "ownershipVerification": {"type": "TXT", "name": "_ezytech.app.example.test", "value": "proof"},
+            "customerCnameTarget": "customers.example.test", "sslValidationRecords": []})]
+        code, out, err = self.run_cli("domains", "add", "shop/web", "app.example.test")
+        self.assertEqual(code, 0, err)
+        for text in ("proof", "CNAME", "customers.example.test", "domains verify app.example.test"):
+            self.assertIn(text, out)
+
+    def test_the_credential_is_never_sent_through_a_redirect_or_plain_http(self):
+        elsewhere = FakeApi()
+        self.addCleanup(elsewhere.server.server_close)
+        self.addCleanup(elsewhere.server.shutdown)
+        self.api.routes[("GET", "/v1/tools/self")] = [(302, None, {"Location": elsewhere.url + "/v1/tools/self"})]
+        with self.assertRaises(ApiError):
+            Client(TOKEN, url=self.api.url).whoami()
+        self.assertEqual(elsewhere.requests, [])
+        for url in ("http://example.test", "https://user:pass@example.test", "https://example.test/path", "ftp://x"):
+            with self.assertRaises(ValueError):
+                check_url(url)
+
+    @unittest.skipUnless(os.name == "posix", "file modes")
+    def test_a_readable_credential_file_is_refused(self):
+        self.store.save(TOKEN)
+        self.store.path.chmod(0o644)
+        with self.assertRaises(StoreError):
+            self.store.load()
+
+    def test_names_must_be_exact(self):
+        self.assertIn("No service named wbe", self.run_cli("status", "shop/wbe")[2])
+        self.assertIn("PROJECT/SERVICE", self.run_cli("status", "web")[2])
+
+
+if __name__ == "__main__":
+    unittest.main()
