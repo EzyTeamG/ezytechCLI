@@ -49,7 +49,11 @@ ezytech domains verify app.example.com
 ezytech db create shop main
 ezytech db backups shop
 ezytech db restore shop BACKUP_ID main-restored
+
+ezytech usage --days 7                    # CPU, memory and data transfer per day
 ```
+
+In `ezytech usage`, `unknown` means the day was not measured, which is not the same as zero. Ezytech does not charge yet.
 
 Deleting a database, managing members and creating push credentials are done in the console.
 

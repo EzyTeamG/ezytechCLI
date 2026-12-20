@@ -175,6 +175,10 @@ class Client:
     def workspaces(self) -> list[dict]:
         return self.call("GET", "/v1/workspaces")["items"]
 
+    def usage(self, days: int = 7) -> dict:
+        """Daily usage. A value of None means it was not measured, not zero."""
+        return self.call("GET", self._path("usage") + f"?days={int(days)}")
+
     def projects(self) -> list[dict]:
         return self.call("GET", self._path("projects"))["items"]
 

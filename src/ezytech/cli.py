@@ -234,6 +234,29 @@ class App:
         self.client.remove_domain(self.args.hostname)
         self.said({"hostname": self.args.hostname, "removing": True}, f"Removing {self.args.hostname}.")
 
+    # --- usage
+
+    def usage(self) -> None:
+        def unknown(value, render):
+            return "unknown" if value is None else render(value)
+
+        def size(value):
+            for unit in ("B", "KB", "MB", "GB"):
+                if value < 1000:
+                    return f"{value:.0f} {unit}" if unit == "B" else f"{value:.1f} {unit}"
+                value /= 1000
+            return f"{value:.1f} TB"
+
+        def render(data):
+            table([[d["date"], unknown(d["cpuCoreHours"], lambda v: f"{v:.3f}"),
+                    unknown(d["memoryGibHours"], lambda v: f"{v:.2f}"), unknown(d["ingressBytes"], size),
+                    unknown(d["egressBytes"], size), f"{d['computeCoverage']:.0%} / {d['networkCoverage']:.0%}"]
+                   for d in reversed(data["days"])],
+                  ["DAY (UTC)", "CPU CORE-H", "MEMORY GIB-H", "IN", "OUT", "MEASURED"])
+            print("unknown = not measured (not zero). No charges: prices are not set.")
+
+        self.show(self.client.usage(self.args.days), render)
+
     # --- databases
 
     def db(self) -> None:
@@ -324,6 +347,9 @@ def build_parser() -> argparse.ArgumentParser:
     add(domains, "add", App.domains_add, "Connect a domain to a service", service, arg("hostname"))
     add(domains, "verify", App.domains_verify, "Check DNS and the certificate", arg("hostname"))
     add(domains, "remove", App.domains_remove, "Disconnect a domain", arg("hostname"))
+
+    add(top, "usage", App.usage, "Show daily CPU, memory and data transfer",
+        arg("--days", type=int, default=7, choices=range(1, 32), metavar="1-31"))
 
     database = group("db", "PostgreSQL databases", App.db, project)
     add(database, "create", App.db_create, "Create a database", project, arg("name"))

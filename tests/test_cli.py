@@ -173,6 +173,21 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, len(self.api.sent("POST", path))), (1, 1))
         self.assertIn("Disabled.", err)
 
+    def test_usage_shows_unknown_apart_from_zero(self):
+        self.api.routes[("GET", f"{BASE}/usage")] = [(200, {"days": [
+            {"date": "2031-01-01", "cpuCoreHours": None, "memoryGibHours": None, "ingressBytes": None,
+             "egressBytes": None, "computeCoverage": 0, "networkCoverage": 0},
+            {"date": "2031-01-02", "cpuCoreHours": 0.0, "memoryGibHours": 1.5, "ingressBytes": 0,
+             "egressBytes": 2500000, "computeCoverage": 1, "networkCoverage": 0.5}], "billing": "none"})]
+        code, out, _err = self.run_cli("usage", "--days", "2")
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertIn("unknown", next(line for line in lines if line.startswith("2031-01-01")))
+        today = next(line for line in lines if line.startswith("2031-01-02"))
+        self.assertIn("0.000", today)
+        self.assertIn("2.5 MB", today)
+        self.assertNotIn("unknown", today)
+
     def test_deploy_refuses_a_tag_before_sending(self):
         code, _out, err = self.run_cli("deploy", "shop/web", "--image", "registry.example/app:latest")
         self.assertEqual((code, self.api.requests), (1, []))
