@@ -36,9 +36,11 @@ class _NoRedirect(urlrequest.HTTPRedirectHandler):
         return None
 
 
-def check_url(url: str) -> str:
+def check_url(url: str, *, internal: bool = False) -> str:
+    """Allow https, or http on this machine. internal also allows http inside a private network."""
     parsed = parse.urlsplit(url)
-    local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+    local = parsed.hostname in {"localhost", "127.0.0.1", "::1"} or (
+        internal and (parsed.hostname or "").endswith(".svc.cluster.local"))
     if (parsed.scheme != "https" and not (parsed.scheme == "http" and local)) or not parsed.hostname:
         raise ValueError("The API address must use https.")
     if parsed.username or parsed.password or parsed.query or parsed.fragment or parsed.path not in {"", "/"}:
@@ -48,8 +50,10 @@ def check_url(url: str) -> str:
 
 class Client:
     def __init__(self, token: str | None = None, *, url: str = DEFAULT_URL, agent: str = "ezytech-cli",
-                 timeout: float = 30, sleep: Callable[[float], None] = time.sleep) -> None:
-        self.url, self._token, self._timeout, self._sleep = check_url(url), token, timeout, sleep
+                 timeout: float = 30, sleep: Callable[[float], None] = time.sleep,
+                 headers: dict[str, str] | None = None, internal: bool = False) -> None:
+        self.url, self._token, self._timeout, self._sleep = check_url(url, internal=internal), token, timeout, sleep
+        self._headers = dict(headers or {})
         self._agent = f"{agent}/{__version__}"
         self._opener = urlrequest.build_opener(_NoRedirect)
         self._self: dict | None = None
@@ -64,7 +68,7 @@ class Client:
         Retries reuse the same Idempotency-Key, so a lost answer never causes a
         second deployment.
         """
-        headers = {"Accept": "application/json", "User-Agent": self._agent}
+        headers = {"Accept": "application/json", "User-Agent": self._agent, **self._headers}
         if not anonymous:
             if not (token or self._token):
                 raise ApiError(401, "not_signed_in", "You are not signed in. Run: ezytech login")
