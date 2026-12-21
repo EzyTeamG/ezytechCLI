@@ -285,8 +285,14 @@ class App:
                   f"Creating {self.args.name}. Your app receives DATABASE_URL on its next deployment after it is ready.")
 
     def db_usage(self) -> None:
-        self.show(self.client.database_usage(self.args.project, self.args.name),
-                  lambda data: print(json.dumps(data, ensure_ascii=False, indent=2)))
+        def render(data):
+            sizes = [i for i in data["items"] if i["metric"] == "database_data_bytes"]
+            if not sizes:
+                print("Not measured yet. A new database is measured within a few hours.")
+                return
+            last = max(sizes, key=lambda i: i["periodEnd"])
+            print(f"{last['value'] / 1048576:.1f} MiB of 1 GiB used, measured {last['periodEnd'][:16].replace('T', ' ')} UTC")
+        self.show(self.client.database_usage(self.args.project, self.args.name), render)
 
     def db_backup(self) -> None:
         self.said(self.client.back_up_database(self.args.project, self.args.name), "Backup started.")

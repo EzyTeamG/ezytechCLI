@@ -48,11 +48,17 @@ def check_url(url: str, *, internal: bool = False) -> str:
     return url.rstrip("/")
 
 
+_NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?")
+
+
 class Client:
     def __init__(self, token: str | None = None, *, url: str = DEFAULT_URL, agent: str = "ezytech-cli",
                  timeout: float = 30, sleep: Callable[[float], None] = time.sleep,
-                 headers: dict[str, str] | None = None, internal: bool = False) -> None:
+                 headers: dict[str, str] | None = None, internal: bool = False,
+                 database_url: str | None = None) -> None:
         self.url, self._token, self._timeout, self._sleep = check_url(url, internal=internal), token, timeout, sleep
+        # The database API is a separate service; the public address routes to both.
+        self._database_url = check_url(database_url, internal=internal) if database_url else None
         self._headers = dict(headers or {})
         self._agent = f"{agent}/{__version__}"
         self._opener = urlrequest.build_opener(_NoRedirect)
@@ -62,13 +68,18 @@ class Client:
     # --- transport
 
     def call(self, method: str, path: str, body: Any = None, *, token: str | None = None,
-             anonymous: bool = False, retry: bool = True) -> Any:
+             anonymous: bool = False, retry: bool = True, database: bool = False) -> Any:
         """Send one logical request.
 
         Retries reuse the same Idempotency-Key, so a lost answer never causes a
         second deployment.
         """
-        headers = {"Accept": "application/json", "User-Agent": self._agent, **self._headers}
+        headers = {"Accept": "application/json", "User-Agent": self._agent}
+        base = self.url
+        if database and self._database_url:
+            base = self._database_url  # the extra headers are not for this service
+        else:
+            headers.update(self._headers)
         if not anonymous:
             if not (token or self._token):
                 raise ApiError(401, "not_signed_in", "You are not signed in. Run: ezytech login")
@@ -81,7 +92,7 @@ class Client:
             last = attempt == _ATTEMPTS - 1 or not retry
             try:
                 with self._opener.open(
-                    urlrequest.Request(self.url + path, data, headers, method=method), timeout=self._timeout
+                    urlrequest.Request(base + path, data, headers, method=method), timeout=self._timeout
                 ) as response:
                     return self._decode(response.read(_MAX_BODY))
             except urlerror.HTTPError as failure:
@@ -186,7 +197,18 @@ class Client:
         return _pick(self.projects(), reference, "projectId", "name", "project")
 
     def create_project(self, name: str) -> dict:
-        return self.call("POST", self._path("projects"), {"name": name})
+        return self._create(self._path("projects"), {"name": name}, name)
+
+    def _create(self, path: str, body: dict, name: str) -> dict:
+        try:
+            return self.call("POST", path, body)
+        except ApiError as error:
+            if error.status == 409:
+                error.message = f"{name} already exists."
+            elif error.status == 422 and not _NAME.fullmatch(body["name"]):
+                error.message = "Names use lowercase letters, digits and hyphens, up to 50 characters."
+            error.args = (error.message,)
+            raise
 
     def services(self, project: str) -> list[dict]:
         return self.call("GET", self._path("projects", self.project(project)["projectId"], "services"))["items"]
@@ -202,8 +224,8 @@ class Client:
         project, separator, name = reference.partition("/")
         if not separator or not name:
             raise ApiError(422, "invalid_reference", "Name a service as PROJECT/SERVICE, for example shop/web.")
-        return self.call("POST", self._path("projects", self.project(project)["projectId"], "services"),
-                         {"name": name, "containerPort": port, "healthPath": health_path})
+        return self._create(self._path("projects", self.project(project)["projectId"], "services"),
+                            {"name": name, "containerPort": port, "healthPath": health_path}, reference)
 
     # --- deployments
 
@@ -327,8 +349,19 @@ class Client:
                 "workspaceId": self.whoami()["workspace"]["workspaceId"], "audience": DATABASE_AUDIENCE})
             self._database_token = (issued["access_token"], time.monotonic() + max(0, int(issued["expires_in"]) - 20))
         project_id = self.project(project)["projectId"]
-        return self.call(method, f"/v1/projects/{parse.quote(project_id, safe='')}/{path}", body,
-                         token=self._database_token[0])
+        for attempt in range(5):
+            try:
+                return self.call(method, f"/v1/projects/{parse.quote(project_id, safe='')}/{path}", body,
+                                 token=self._database_token[0], database=True)
+            except ApiError as error:
+                # A new project reaches the database service a few seconds after it is created.
+                if error.status != 404 or path not in ("databases", "database-backups"):
+                    raise
+                if attempt == 4:
+                    raise ApiError(404, "not_ready", f"Databases for {project} are not ready yet. "
+                                   "Try again in a minute.", error.request_id) from None
+            self._sleep(3)
+        raise AssertionError("unreachable")
 
     def databases(self, project: str) -> list[dict]:
         # Internal references are of no use to a customer.

@@ -298,6 +298,36 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("already has an Ezytech address", err)
 
+    def test_a_new_project_waits_for_the_database_service(self):
+        self.api.routes[("POST", "/v1/auth/access-tokens")] = [(200, {"access_token": "short", "expires_in": 60})]
+        missing = (404, {"error": {"code": "not_found"}})
+        self.api.routes[("GET", f"/v1/projects/{PROJECT}/databases")] = [missing, missing, (200, {"items": []})]
+        code, _out, err = self.run_cli("db", "list", "shop")
+        self.assertEqual(code, 0, err)
+        self.api.routes[("GET", f"/v1/projects/{PROJECT}/databases")] = [missing]
+        code, _out, err = self.run_cli("db", "list", "shop")
+        self.assertEqual(code, 1)
+        self.assertIn("not ready yet", err)
+
+    def test_a_separate_database_address_gets_no_extra_headers(self):
+        other = FakeApi()
+        self.addCleanup(other.server.server_close)
+        self.addCleanup(other.server.shutdown)
+        self.api.routes[("POST", "/v1/auth/access-tokens")] = [(200, {"access_token": "short", "expires_in": 60})]
+        other.routes[("GET", f"/v1/projects/{PROJECT}/databases")] = [(200, {"items": []})]
+        client = Client(TOKEN, url=self.api.url, database_url=other.url, headers={"X-Server-Key": "k"})
+        self.assertEqual(client.databases("shop"), [])
+        self.assertEqual(self.api.sent("GET", "/v1/tools/self")[0]["headers"]["X-Server-Key"], "k")
+        sent = other.sent("GET", f"/v1/projects/{PROJECT}/databases")[0]["headers"]
+        self.assertNotIn("X-Server-Key", sent)
+        self.assertEqual(sent["Authorization"], "Bearer short")
+
+    def test_creating_twice_or_with_a_bad_name_says_so(self):
+        self.api.routes[("POST", f"{BASE}/projects")] = [(409, {"code": "conflict", "message": "x"})]
+        self.assertIn("shop already exists", self.run_cli("projects", "create", "shop")[2])
+        self.api.routes[("POST", f"{BASE}/projects")] = [(422, {"code": "invalid_request", "message": "x"})]
+        self.assertIn("lowercase letters", self.run_cli("projects", "create", "Bad Name")[2])
+
     def test_the_credential_is_never_sent_through_a_redirect_or_plain_http(self):
         elsewhere = FakeApi()
         self.addCleanup(elsewhere.server.server_close)
