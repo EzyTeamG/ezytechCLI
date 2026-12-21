@@ -275,10 +275,11 @@ class Client:
     def domains(self, project: str) -> list[dict]:
         return self.call("GET", self._path("projects", self.project(project)["projectId"], "domains"))["items"]
 
-    def add_domain(self, reference: str, hostname: str) -> dict:
+    def add_domain(self, reference: str, hostname: str | None = None) -> dict:
+        """Connect a hostname the customer owns, or create the service's Ezytech address."""
         service = self.service(reference)
         return self.call("POST", self._path("projects", service["projectId"], "domains"),
-                         {"serviceId": service["serviceId"], "hostname": hostname})
+                         {"serviceId": service["serviceId"], **({"hostname": hostname} if hostname else {})})
 
     def domain(self, hostname: str) -> dict:
         for project in self.projects():

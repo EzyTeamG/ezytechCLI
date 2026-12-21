@@ -252,6 +252,16 @@ class CliTests(unittest.TestCase):
         for text in ("proof", "CNAME", "customers.example.test", "domains verify app.example.test"):
             self.assertIn(text, out)
 
+    def test_a_service_address_needs_no_hostname_and_no_records(self):
+        self.api.routes[("POST", f"{BASE}/projects/{PROJECT}/domains")] = [(201, {
+            "hostname": "web-k7m2xq.example.test", "kind": "platform", "status": "provisioning",
+            "reason": None, "customerCnameTarget": None, "sslValidationRecords": []})]
+        code, out, err = self.run_cli("domains", "add", "shop/web")
+        self.assertEqual(code, 0, err)
+        self.assertIn("web-k7m2xq.example.test", out)
+        self.assertIn("No DNS records", out)
+        self.assertNotIn("CNAME", out)
+
     def test_the_credential_is_never_sent_through_a_redirect_or_plain_http(self):
         elsewhere = FakeApi()
         self.addCleanup(elsewhere.server.server_close)

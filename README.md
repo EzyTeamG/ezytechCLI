@@ -43,7 +43,8 @@ ezytech env set shop/web API_KEY          # asks for the value without showing i
 ezytech env set shop/web CERT < cert.pem  # or reads it from a file
 ezytech env list shop/web                 # names only; saved values cannot be read
 
-ezytech domains add shop/web app.example.com
+ezytech domains add shop/web                  # an Ezytech address; new services already have one
+ezytech domains add shop/web app.example.com  # your own domain
 ezytech domains verify app.example.com
 
 ezytech db create shop main

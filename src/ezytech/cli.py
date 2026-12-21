@@ -209,6 +209,9 @@ class App:
     @staticmethod
     def _records(item: dict) -> None:
         print(f"{item['hostname']}: {state(item)}")
+        if item.get("kind") == "platform":
+            print("No DNS records are needed. It opens once a deployment is ready.")
+            return
         records = [item.get("ownershipVerification"), item.get("cloudflareOwnershipVerification")]
         for validation in item.get("sslValidationRecords") or []:
             if validation.get("txt_name"):
@@ -344,7 +347,8 @@ def build_parser() -> argparse.ArgumentParser:
     add(env, "unset", App.env_unset, "Delete a variable", service, arg("name", metavar="NAME"))
 
     domains = group("domains", "Custom domains", App.domains, project)
-    add(domains, "add", App.domains_add, "Connect a domain to a service", service, arg("hostname"))
+    add(domains, "add", App.domains_add, "Connect your domain, or create an Ezytech address", service,
+        arg("hostname", nargs="?", help="a subdomain you own; leave it out to get an Ezytech address"))
     add(domains, "verify", App.domains_verify, "Check DNS and the certificate", arg("hostname"))
     add(domains, "remove", App.domains_remove, "Disconnect a domain", arg("hostname"))
 
