@@ -30,6 +30,7 @@ A service is written as `PROJECT/SERVICE`.
 ezytech projects create shop
 ezytech services create shop/web --port 8080 --health-path /healthz
 ezytech deploy shop/web --image PATH/web@sha256:… --wait
+ezytech build shop/web                    # or build the GitHub repository connected in the console
 ezytech status shop/web
 ezytech logs shop/web
 ezytech rollback shop/web --wait

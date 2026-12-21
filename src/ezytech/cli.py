@@ -146,6 +146,17 @@ class App:
         if deployment["status"] != "ready":
             raise ApiError(409, "deployment_failed", f"Not deployed. See the output with: ezytech logs {self.args.service} "
                                                     f"--deployment {deployment['deploymentId']}")
+        if not self.args.json:
+            self._addresses(self.client.addresses(self.args.service))
+
+    @staticmethod
+    def _addresses(items: list[dict]) -> None:
+        for item in items:
+            print(f"Address: https://{clean(item['hostname'])}" + ("" if item["status"] == "active" else f" ({state(item)})"))
+
+    def build(self) -> None:
+        self.said(self.client.build(self.args.service),
+                  f"Build queued. It is deployed when it finishes; follow it with: ezytech status {self.args.service}")
 
     def deploy(self) -> None:
         if _DIGEST_IMAGE.fullmatch(self.args.image) is None:
@@ -163,13 +174,16 @@ class App:
     def status(self) -> None:
         service = self.client.service(self.args.service)
         items = sorted(self.client.deployments(self.args.service), key=lambda item: -item["revision"])
+        addresses = self.client.addresses(self.args.service)
 
         def render(_data) -> None:
-            print(f"{self.args.service}: {state(service)}\n")
+            print(f"{self.args.service}: {state(service)}")
+            self._addresses(addresses)
+            print()
             table([[i["revision"], "active" if i["deploymentId"] == service["activeDeploymentId"] else "",
                     state(i), i["replicas"], i["createdAt"][:16].replace("T", " "), i["deploymentId"]] for i in items[:10]],
                   ["REVISION", "", "STATUS", "REPLICAS", "CREATED (UTC)", "ID"])
-        self.show({"service": service, "deployments": items}, render)
+        self.show({"service": service, "deployments": items, "addresses": addresses}, render)
 
     def logs(self) -> None:
         lines = self.client.logs(self.args.service, deployment_id=self.args.deployment, limit=self.args.lines)
@@ -339,6 +353,7 @@ def build_parser() -> argparse.ArgumentParser:
     add(top, "logs", App.logs, "Show recent output", service,
         arg("--lines", type=int, default=100, choices=range(1, 1001), metavar="1-1000"),
         arg("--deployment", metavar="ID", help="a specific deployment (default: the active one)"))
+    add(top, "build", App.build, "Build the connected GitHub repository and deploy it", service)
     add(top, "rollback", App.rollback, "Return to the previous working deployment", service, *wait)
     add(top, "stop", App.stop, "Stop a service and keep its settings", service)
 

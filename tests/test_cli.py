@@ -38,6 +38,11 @@ class FakeApi:
             ("GET", f"{BASE}/projects"): [(200, {"items": [
                 {"projectId": PROJECT, "name": "shop", "createdAt": "2026-01-01T00:00:00Z"}]})],
             ("GET", f"{BASE}/projects/{PROJECT}/services"): [(200, {"items": [self.service()]})],
+            ("GET", f"{BASE}/projects/{PROJECT}/domains"): [(200, {"items": [
+                {"hostname": "web-k7m2xq.example.test", "kind": "platform", "status": "active", "reason": None,
+                 "serviceId": SERVICE},
+                {"hostname": "other.example.test", "kind": "platform", "status": "active", "reason": None,
+                 "serviceId": DEPLOYMENT}]})],
         }
         outer = self
 
@@ -261,6 +266,17 @@ class CliTests(unittest.TestCase):
         self.assertIn("web-k7m2xq.example.test", out)
         self.assertIn("No DNS records", out)
         self.assertNotIn("CNAME", out)
+
+    def test_status_shows_only_this_services_address_and_build_queues(self):
+        self.api.routes[("GET", f"{BASE}/services/{SERVICE}/deployments")] = [(200, {"items": [self.api.deployment()]})]
+        code, out, err = self.run_cli("status", "shop/web")
+        self.assertEqual(code, 0, err)
+        self.assertIn("https://web-k7m2xq.example.test", out)
+        self.assertNotIn("other.example.test", out)
+        self.api.routes[("POST", f"{BASE}/services/{SERVICE}/builds")] = [(202, {"buildId": "b", "status": "queued"})]
+        code, out, err = self.run_cli("build", "shop/web")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Build queued", out)
 
     def test_the_credential_is_never_sent_through_a_redirect_or_plain_http(self):
         elsewhere = FakeApi()

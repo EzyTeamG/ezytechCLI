@@ -237,6 +237,10 @@ class Client:
                 raise ApiError(408, "timeout", "Still in progress. Check it with: ezytech status " + reference)
             self._sleep(5)
 
+    def build(self, reference: str) -> dict:
+        """Build the newest commit of the connected GitHub branch, then deploy it."""
+        return self.call("POST", self._path("services", self.service(reference)["serviceId"], "builds"))
+
     def logs(self, reference: str, *, deployment_id: str | None = None, limit: int = 100) -> list[dict]:
         """Return the newest lines, oldest first."""
         if deployment_id is None:
@@ -280,6 +284,12 @@ class Client:
         service = self.service(reference)
         return self.call("POST", self._path("projects", service["projectId"], "domains"),
                          {"serviceId": service["serviceId"], **({"hostname": hostname} if hostname else {})})
+
+    def addresses(self, reference: str) -> list[dict]:
+        """Every hostname of a service, with its state."""
+        service = self.service(reference)
+        items = self.call("GET", self._path("projects", service["projectId"], "domains"))["items"]
+        return [item for item in items if item["serviceId"] == service["serviceId"]]
 
     def domain(self, hostname: str) -> dict:
         for project in self.projects():
