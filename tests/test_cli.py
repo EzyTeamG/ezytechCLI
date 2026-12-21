@@ -193,6 +193,17 @@ class CliTests(unittest.TestCase):
         self.assertIn("2.5 MB", today)
         self.assertNotIn("unknown", today)
 
+    def test_budget_shows_the_stop_and_the_limits(self):
+        self.api.routes[("GET", f"{BASE}/budget")] = [(200, {
+            "period": "2031-01", "resetsAt": "2031-02-01T00:00:00Z", "currency": "SAR", "monthlyBudget": "10.00",
+            "spent": "10.05", "usedPercent": 100, "state": "reached", "maxDelayMinutes": 5,
+            "quotas": {"projects": {"used": 2, "limit": 20}, "instances": {"used": None, "limit": 6}}})]
+        code, out, _err = self.run_cli("budget")
+        self.assertEqual(code, 0)
+        self.assertIn("10.05 of 10.00 SAR", out)
+        self.assertIn("apps are stopped", out)
+        self.assertIn("running instances", out)
+
     def test_deploy_refuses_a_tag_before_sending(self):
         code, _out, err = self.run_cli("deploy", "shop/web", "--image", "registry.example/app:latest")
         self.assertEqual((code, self.api.requests), (1, []))

@@ -270,9 +270,26 @@ class App:
                     unknown(d["egressBytes"], size), f"{d['computeCoverage']:.0%} / {d['networkCoverage']:.0%}"]
                    for d in reversed(data["days"])],
                   ["DAY (UTC)", "CPU CORE-H", "MEMORY GIB-H", "IN", "OUT", "MEASURED"])
-            print("unknown = not measured (not zero). No charges: prices are not set.")
+            print("unknown = not measured (not zero). Nothing is charged during the pilot.")
 
         self.show(self.client.usage(self.args.days), render)
+
+    def budget(self) -> None:
+        def render(data):
+            print(f"{data['period']}: {data['spent']} of {data['monthlyBudget']} {data['currency']} used "
+                  f"({data['usedPercent']}%), VAT included")
+            if data["state"] == "reached":
+                print("The budget is used up and your apps are stopped. Raise it in the console to start them again.")
+            elif data["state"] == "warning":
+                print("Over 80% is used. At 100% your apps stop; nothing is deleted.")
+            print(f"Resets {data['resetsAt'][:10]}. Apps may run up to {data['maxDelayMinutes']} minutes past the limit.")
+            names = {"projects": "projects", "services": "services", "instances": "running instances",
+                     "cpuCores": "CPU cores at once", "memoryGib": "GiB memory at once"}
+            print()
+            table([[names.get(key, key), "-" if item["used"] is None else item["used"], item["limit"]]
+                   for key, item in data["quotas"].items()], ["LIMIT", "USED", "MAX"])
+
+        self.show(self.client.budget(), render)
 
     # --- databases
 
@@ -376,6 +393,7 @@ def build_parser() -> argparse.ArgumentParser:
     add(domains, "verify", App.domains_verify, "Check DNS and the certificate", arg("hostname"))
     add(domains, "remove", App.domains_remove, "Disconnect a domain", arg("hostname"))
 
+    add(top, "budget", App.budget, "Show this month's budget and the workspace limits")
     add(top, "usage", App.usage, "Show daily CPU, memory and data transfer",
         arg("--days", type=int, default=7, choices=range(1, 32), metavar="1-31"))
 

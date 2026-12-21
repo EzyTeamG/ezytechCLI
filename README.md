@@ -53,9 +53,12 @@ ezytech db backups shop
 ezytech db restore shop BACKUP_ID main-restored
 
 ezytech usage --days 7                    # CPU, memory and data transfer per day
+ezytech budget                            # this month's budget and the workspace limits
 ```
 
 In `ezytech usage`, `unknown` means the day was not measured, which is not the same as zero. Ezytech does not charge yet.
+
+When the monthly budget is used up, Ezytech stops your apps and deletes nothing. An owner or admin raises the budget in the console; the CLI can only read it.
 
 Deleting a database, managing members and creating push credentials are done in the console.
 

@@ -190,6 +190,10 @@ class Client:
         """Daily usage. A value of None means it was not measured, not zero."""
         return self.call("GET", self._path("usage") + f"?days={int(days)}")
 
+    def budget(self) -> dict:
+        """This month's budget. An owner or admin changes it in the console."""
+        return self.call("GET", self._path("budget"))
+
     def projects(self) -> list[dict]:
         return self.call("GET", self._path("projects"))["items"]
 
