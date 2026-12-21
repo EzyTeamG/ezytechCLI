@@ -239,7 +239,15 @@ class Client:
 
     def build(self, reference: str) -> dict:
         """Build the newest commit of the connected GitHub branch, then deploy it."""
-        return self.call("POST", self._path("services", self.service(reference)["serviceId"], "builds"))
+        path = self._path("services", self.service(reference)["serviceId"], "builds")
+        try:
+            return self.call("POST", path)
+        except ApiError as error:
+            if error.status == 404:
+                error.args = (f"No GitHub repository is connected to {reference}. "
+                              "Connect one at https://ezytech.dev/console/#/developers",)
+                error.message = error.args[0]
+            raise
 
     def logs(self, reference: str, *, deployment_id: str | None = None, limit: int = 100) -> list[dict]:
         """Return the newest lines, oldest first."""
@@ -282,8 +290,15 @@ class Client:
     def add_domain(self, reference: str, hostname: str | None = None) -> dict:
         """Connect a hostname the customer owns, or create the service's Ezytech address."""
         service = self.service(reference)
-        return self.call("POST", self._path("projects", service["projectId"], "domains"),
-                         {"serviceId": service["serviceId"], **({"hostname": hostname} if hostname else {})})
+        try:
+            return self.call("POST", self._path("projects", service["projectId"], "domains"),
+                             {"serviceId": service["serviceId"], **({"hostname": hostname} if hostname else {})})
+        except ApiError as error:
+            if error.status == 409:
+                error.args = (f"{hostname} is already in use." if hostname
+                              else f"{reference} already has an Ezytech address.",)
+                error.message = error.args[0]
+            raise
 
     def addresses(self, reference: str) -> list[dict]:
         """Every hostname of a service, with its state."""

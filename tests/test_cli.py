@@ -278,6 +278,26 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertIn("Build queued", out)
 
+    def test_a_noun_alone_lists_when_it_needs_no_argument(self):
+        for command, expected in (("projects", "shop"), ("services", "shop/web")):
+            with self.subTest(command=command):
+                code, out, err = self.run_cli(command)
+                self.assertEqual(code, 0, err)
+                self.assertIn(expected, out)
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["domains"])
+
+    def test_common_refusals_say_what_to_do(self):
+        refused = {"code": "x", "message": "The requested resource was not found."}
+        self.api.routes[("POST", f"{BASE}/services/{SERVICE}/builds")] = [(404, refused)]
+        code, _out, err = self.run_cli("build", "shop/web")
+        self.assertEqual(code, 1)
+        self.assertIn("No GitHub repository is connected to shop/web", err)
+        self.api.routes[("POST", f"{BASE}/projects/{PROJECT}/domains")] = [(409, refused)]
+        code, _out, err = self.run_cli("domains", "add", "shop/web")
+        self.assertEqual(code, 1)
+        self.assertIn("already has an Ezytech address", err)
+
     def test_the_credential_is_never_sent_through_a_redirect_or_plain_http(self):
         elsewhere = FakeApi()
         self.addCleanup(elsewhere.server.server_close)

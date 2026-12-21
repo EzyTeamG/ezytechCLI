@@ -317,9 +317,12 @@ def build_parser() -> argparse.ArgumentParser:
         return item
 
     def group(name, summary, default, *arguments):
-        """A noun. Without an action it lists."""
-        item = top.add_parser(name, help=summary, description=summary)
-        actions = item.add_subparsers(dest="action", required=True, metavar="ACTION")
+        """A noun. Without an action it lists, when listing needs no argument."""
+        bare = all(options.get("nargs") == "?" for _, options in arguments)
+        item = top.add_parser(name, help=summary, description=summary, parents=[common] if bare else [])
+        if bare:
+            item.set_defaults(handler=default, **{names[0]: None for names, _ in arguments})
+        actions = item.add_subparsers(dest="action", required=not bare, metavar="ACTION")
         add(actions, "list", default, "List", *arguments)
         return actions
 
