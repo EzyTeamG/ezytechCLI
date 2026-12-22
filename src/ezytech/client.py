@@ -511,7 +511,9 @@ class Client:
 
 
 def _moment(value: str) -> datetime:
-    moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    # Python 3.10 reads only three or six digits after the second.
+    value = re.sub(r"\.(\d+)", lambda match: "." + match[1][:6].ljust(6, "0"), value.replace("Z", "+00:00"))
+    moment = datetime.fromisoformat(value)
     return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
 
 
