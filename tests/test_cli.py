@@ -256,7 +256,93 @@ class CliTests(unittest.TestCase):
         self.assertNotIn("secret-ref", out)
         self.assertEqual(self.api.sent("GET", f"/v1/projects/{PROJECT}/databases")[0]["headers"]["Authorization"], "Bearer short")
         self.api.routes[("GET", f"/v1/projects/{PROJECT}/databases")] = [(403, {"error": {"code": "insufficient_scope"}})]
-        self.assertIn("read-only", self.run_cli("db", "list", "shop")[2])
+        self.assertIn("does not include", self.run_cli("db", "list", "shop")[2])
+
+    ACTION = "50000000-0000-4000-8000-000000000001"
+
+    def action(self, kind="variable_delete", status="pending"):
+        self.api.routes[("POST", f"{BASE}/tool-actions")] = [(201, {
+            "actionId": self.ACTION, "kind": kind, "status": "pending", "expiresAt": "2030-01-01T10:15:00Z",
+            "url": f"{self.api.url}/console/#/confirm/{self.ACTION}"})]
+        self.api.routes[("GET", f"{BASE}/tool-actions/{self.ACTION}")] = [
+            (200, {"actionId": self.ACTION, "kind": kind, "status": "pending", "expiresAt": "x"}),
+            (200, {"actionId": self.ACTION, "kind": kind, "status": status, "expiresAt": "x"})]
+
+    def test_deletions_and_secrets_are_finished_in_the_console(self):
+        self.api.routes[("POST", "/v1/auth/access-tokens")] = [(200, {"access_token": "short", "expires_in": 60})]
+        self.api.routes[("GET", f"/v1/projects/{PROJECT}/databases")] = [(200, {"items": [
+            {"databaseId": DEPLOYMENT, "name": "main", "status": "ready"}]})]
+        self.api.routes[("GET", f"/v1/projects/{PROJECT}/database-backups")] = [(200, {"items": [{"backupId": DEPLOYMENT}]})]
+        self.api.routes[("GET", f"{BASE}/projects/{PROJECT}/domains")] = [(200, {"items": [
+            {"hostname": "app.example.test", "domainId": DEPLOYMENT, "serviceId": SERVICE}]})]
+        for argv, body in (
+                (("env", "unset", "shop/web", "MODE"), {"kind": "variable_delete", "target": {"serviceId": SERVICE, "name": "MODE"}}),
+                (("env", "generate", "shop/web", "ADMIN_TOKEN"),
+                 {"kind": "variable_generate", "target": {"serviceId": SERVICE, "name": "ADMIN_TOKEN"}}),
+                (("db", "delete", "shop", "main"),
+                 {"kind": "database_delete", "target": {"projectId": PROJECT, "databaseId": DEPLOYMENT}}),
+                (("db", "restore", "shop", DEPLOYMENT, "copy"),
+                 {"kind": "database_restore", "target": {"projectId": PROJECT, "backupId": DEPLOYMENT, "name": "copy"}}),
+                (("domains", "remove", "app.example.test"), {"kind": "domain_delete", "target": {"domainId": DEPLOYMENT}}),
+                (("github", "disconnect", "shop/web"), {"kind": "github_disconnect", "target": {"serviceId": SERVICE}}),
+                (("registry", "create"), {"kind": "registry_create", "target": {}})):
+            with self.subTest(argv=argv):
+                self.action()
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"/console/#/confirm/{self.ACTION}", out)
+                self.assertEqual(self.api.sent("POST", f"{BASE}/tool-actions")[-1]["body"], body)
+        self.assertFalse([r for r in self.api.requests if r["method"] == "DELETE"])
+        cli.webbrowser.open.assert_called()
+
+    def test_a_confirmed_database_change_is_still_waited_for(self):
+        self.action(status="confirmed")
+        self.api.routes[("GET", f"{BASE}/tool-actions/{self.ACTION}")].append(
+            (200, {"actionId": self.ACTION, "kind": "database_delete", "status": "done", "expiresAt": "x"}))
+        self.assertEqual(self.run_cli("registry", "create", "--wait")[0], 0)
+        self.assertEqual(len(self.api.sent("GET", f"{BASE}/tool-actions/{self.ACTION}")), 3)
+
+    def test_waiting_reports_what_the_member_decided(self):
+        self.action(status="done")
+        self.assertEqual(self.run_cli("env", "unset", "shop/web", "MODE", "--wait")[0], 0)
+        self.action(status="declined")
+        code, _out, err = self.run_cli("env", "unset", "shop/web", "MODE", "--wait")
+        self.assertEqual(code, 1)
+        self.assertIn("Nothing was changed: the request is declined", err)
+        cli.webbrowser.open.reset_mock()
+        self.api.routes[("POST", f"{BASE}/tool-actions")][0][1]["url"] = "https://other.example/console/"
+        self.run_cli("env", "unset", "shop/web", "MODE")
+        cli.webbrowser.open.assert_not_called()
+
+    def test_github_connects_builds_and_shows_output(self):
+        self.api.routes[("GET", f"{BASE}/github")] = [(200, {
+            "installations": [{"installationId": 7, "account": "Octo", "status": "active"}], "sources": [],
+            "builds": [{"buildId": "b", "serviceId": SERVICE, "commit": "c" * 40, "status": "failed", "reason": "build_failed",
+                        "trigger": "push", "createdAt": "2026-01-01T00:00:00Z", "log": "step \x1b[31m1"},
+                       {"buildId": "z", "serviceId": DEPLOYMENT, "commit": None, "status": "queued", "reason": None,
+                        "trigger": "push", "createdAt": "2026-01-01T00:00:00Z", "log": None}]})]
+        path = f"{BASE}/services/{SERVICE}/github"
+        self.api.routes[("PUT", path)] = [(204, None)]
+        code, _out, err = self.run_cli("github", "connect", "shop/web", "octo/app", "--branch", "dev", "--folder", "apps/web",
+                                       "--dockerfile", "docker/web.Dockerfile")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.api.sent("PUT", path)[0]["body"], {
+            "installationId": 7, "repository": "octo/app", "branch": "dev", "contextPath": "apps/web", "replicas": 1,
+            "dockerfilePath": "docker/web.Dockerfile"})
+        self.assertIn("not linked", self.run_cli("github", "connect", "shop/web", "someone/app")[2])
+        code, out, _err = self.run_cli("builds", "shop/web", "--log")
+        self.assertEqual(code, 0)
+        self.assertIn("step 1", out)
+        self.assertNotIn("queued", out)
+
+    def test_a_database_says_which_services_to_deploy(self):
+        self.api.routes[("POST", "/v1/auth/access-tokens")] = [(200, {"access_token": "short", "expires_in": 60})]
+        database = {"databaseId": DEPLOYMENT, "name": "main", "status": "ready", "connectionChangedAt": "2026-01-01T00:00:00.5Z"}
+        self.api.routes[("GET", f"/v1/projects/{PROJECT}/databases")] = [(200, {"items": [database]})]
+        self.api.routes[("GET", f"{BASE}/services/{SERVICE}/deployments")] = [(200, {"items": [self.api.deployment()]})]
+        self.assertIn("Deploy to receive DATABASE_URL: web", self.run_cli("db", "status", "shop", "main")[1])
+        database["connectionChangedAt"] = "2025-12-31T23:00:00Z"
+        self.assertIn("Has DATABASE_URL: web", self.run_cli("db", "status", "shop", "main")[1])
 
     def test_domains_show_the_records_to_add(self):
         self.api.routes[("POST", f"{BASE}/projects/{PROJECT}/domains")] = [(201, {

@@ -1,6 +1,6 @@
 # ezytech
 
-Command line tool for [Ezytech](https://ezytech.dev). Deploy container images, follow them, and manage variables, domains and PostgreSQL databases.
+Command line tool for [Ezytech](https://ezytech.dev). Deploy container images, follow them, and manage GitHub builds, variables, domains and PostgreSQL databases.
 
 Ezytech is open by invitation, so you need an account first.
 
@@ -18,7 +18,7 @@ pipx install git+https://github.com/EzyTeamG/ezytechCLI.git
 ezytech login
 ```
 
-The command prints a code. Enter it in your console, choose the access and how long it lasts, and confirm with a new code from your authenticator app. Use `--read-only` on computers that should not change anything.
+The command prints a code. Enter it in your console, choose the access and how long it lasts, and confirm with a new code from your authenticator app. There are three levels: read; deploy, which also deploys, builds, rolls back and stops; and manage, which also changes variables, databases, GitHub links and domains. `ezytech login` asks for manage, and you can lower it in the console. Use `--read-only` or `--deploy-only` to ask for less, for example in CI.
 
 Access covers one workspace and never exceeds your role there. `ezytech logout` ends it, and you can remove it from the console at any time.
 
@@ -30,18 +30,29 @@ A service is written as `PROJECT/SERVICE`.
 ezytech projects create shop
 ezytech services create shop/web --port 8080 --health-path /healthz
 ezytech deploy shop/web --image PATH/web@sha256:… --wait
-ezytech build shop/web                    # or build the GitHub repository connected in the console
+ezytech build shop/web                    # or build the connected GitHub repository
 ezytech status shop/web
 ezytech logs shop/web
 ezytech rollback shop/web --wait
 ezytech stop shop/web
 ```
 
-Pushing images needs a push credential from the console, under Image registry.
+Pushing images needs a push credential: run `ezytech registry create`, or open Image registry in the console.
+
+```bash
+ezytech github                            # linked accounts and connected repositories
+ezytech github repositories
+ezytech github connect shop/web OWNER/REPOSITORY --branch main --folder apps/web
+ezytech builds shop/web --log
+```
+
+Linking a GitHub account happens once, in the console. `--dockerfile PATH` names a Dockerfile outside the build folder; the path starts at the repository root.
 
 ```bash
 ezytech env set shop/web API_KEY          # asks for the value without showing it
 ezytech env set shop/web CERT < cert.pem  # or reads it from a file
+ezytech env generate shop/web ADMIN_TOKEN # a random value, shown once in the console
+ezytech env unset shop/web OLD_NAME
 ezytech env list shop/web                 # names only; saved values cannot be read
 
 ezytech domains add shop/web                  # an Ezytech address; new services already have one
@@ -49,18 +60,27 @@ ezytech domains add shop/web app.example.com  # your own domain
 ezytech domains verify app.example.com
 
 ezytech db create shop main
+ezytech db status shop main                   # and which services to deploy again
 ezytech db backups shop
 ezytech db restore shop BACKUP_ID main-restored
 
 ezytech usage --days 7                    # CPU, memory and data transfer per day
 ezytech budget                            # this month's budget and the workspace limits
+ezytech billing                           # invoices
+ezytech activity                          # who did what, for owners and admins
 ```
 
 In `ezytech usage`, `unknown` means the day was not measured, which is not the same as zero. Ezytech does not charge yet.
 
 When the monthly budget is used up, Ezytech stops your apps and deletes nothing. An owner or admin raises the budget in the console; the CLI can only read it.
 
-Deleting a database, managing members and creating push credentials are done in the console.
+Your app receives `DATABASE_URL` by itself on its next deployment. You never need to copy it.
+
+## Confirm in the console
+
+Deleting, restoring, unlinking, creating push credentials and generating a secret end in your console. The command prints a link that names exactly what will change, works once and lasts 15 minutes. Add `--wait` to wait for your decision.
+
+Passwords, two-factor settings, members, ownership, payment, the budget and account deletion stay in the console.
 
 ## Scripts
 

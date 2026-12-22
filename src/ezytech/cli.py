@@ -28,6 +28,9 @@ _REASONS = {
 }
 
 
+_ACCESS = {"read": "read only", "deploy": "read and deploy", "manage": "read, deploy and manage"}
+
+
 def clean(value) -> str:
     return _CONTROL.sub("", "" if value is None else str(value)).replace("\t", " ")
 
@@ -57,6 +60,27 @@ class App:
         else:
             render(data)
 
+    def confirm(self, action: dict, what: str) -> None:
+        """Hand over to the console: deletions, restores and shared secrets are finished there."""
+        def opened() -> None:
+            # Never open an address outside the API's own site.
+            if not self.args.no_browser and action["url"].startswith(self.client.url + "/"):
+                webbrowser.open(action["url"])
+
+        if not self.args.wait:
+            def render(_data) -> None:
+                print(f"{what}\nOpen {clean(action['url'])}\nThe link works once, until {action['expiresAt'][11:16]} UTC.")
+                opened()
+            return self.show(action, render)
+        print(f"{what}\nOpen {clean(action['url'])}\nWaiting…", file=sys.stderr)
+        opened()
+        result = self.client.wait_for_action(action)
+        if result["status"] in ("confirmed", "unknown"):
+            raise ApiError(409, "not_verified", "You confirmed it, but the result is not known yet. Check it with: ezytech db list PROJECT")
+        if result["status"] != "done":
+            raise ApiError(409, "not_confirmed", f"Nothing was changed: the request is {result['status']}.")
+        self.said(result, "Confirmed in the console.")
+
     def said(self, data, message: str) -> None:
         self.show(data, lambda _data: print(message))
 
@@ -67,7 +91,8 @@ class App:
             raise ApiError(400, "token_in_environment", "EZYTECH_TOKEN is set and would hide this sign-in. Unset it first.")
         label = self.args.name or re.sub(r"[^A-Za-z0-9 ._-]", "-", platform.node())[:60].lstrip(" ._-") or "terminal"
         started = self.client.start_sign_in(
-            source="cli", scope="read" if self.args.read_only else "deploy", label=label)
+            source="cli", scope="read" if self.args.read_only else "deploy" if self.args.deploy_only else "manage",
+            label=label)
         address = started["verificationUri"]
         print(f"Open {address}\nand enter this code: {started['userCode']}\n", file=sys.stderr)
         print("Approve it only in your own console. Waiting…", file=sys.stderr)
@@ -87,7 +112,7 @@ class App:
     @staticmethod
     def _identity(data: dict) -> None:
         workspace = data["workspace"]
-        access = "read and deploy" if data["scope"] == "deploy" else "read only"
+        access = _ACCESS.get(data["scope"], data["scope"])
         print(f"{clean(data['email'])}\nWorkspace: {clean(workspace['name'])} ({workspace['role']})\n"
               f"Access: {access}, until {data['expiresAt'][:10]}")
 
@@ -215,8 +240,81 @@ class App:
         self.said({"name": self.args.name, "saved": True}, f"Saved {self.args.name}. It applies from the next deployment.")
 
     def env_unset(self) -> None:
-        self.client.delete_variable(self.args.service, self.args.name)
-        self.said({"name": self.args.name, "deleted": True}, f"Deleted {self.args.name}. It applies from the next deployment.")
+        self.confirm(self.client.request_variable_delete(self.args.service, self.args.name),
+                     f"Confirm in the console that {self.args.name} should be deleted from {self.args.service}.")
+
+    def env_generate(self) -> None:
+        self.confirm(self.client.request_variable(self.args.service, self.args.name, generate=True),
+                     f"Ezytech generates {self.args.name} when you confirm, and shows it once in the console.")
+
+    # --- GitHub
+
+    def github(self) -> None:
+        def render(data) -> None:
+            table([[i["account"] or i["installationId"], i["status"]] for i in data["installations"]], ["GITHUB ACCOUNT", "STATUS"])
+            print()
+            table([[i["service"], i["repository"], i["branch"], i["contextPath"], i.get("dockerfilePath") or "Dockerfile in the folder"]
+                   for i in data["sources"]], ["SERVICE", "REPOSITORY", "BRANCH", "FOLDER", "DOCKERFILE"])
+            if not data["installations"]:
+                print("\nLink your GitHub account in the console: https://ezytech.dev/console/#/developers")
+        self.show(self.client.github(), render)
+
+    def github_repositories(self) -> None:
+        self.show(self.client.repositories(), lambda items: table(
+            [[r["repository"], r["defaultBranch"], "private" if r["private"] else "public"]
+             for i in items for r in i["repositories"]], ["REPOSITORY", "DEFAULT BRANCH", ""]))
+
+    def github_connect(self) -> None:
+        self.said(self.client.connect_repository(
+            self.args.service, self.args.repository, branch=self.args.branch, folder=self.args.folder,
+            dockerfile=self.args.dockerfile, replicas=self.args.replicas),
+            f"Connected. Push to {self.args.branch}, or run: ezytech build {self.args.service}")
+
+    def github_disconnect(self) -> None:
+        self.confirm(self.client.request_disconnect(self.args.service),
+                     f"Confirm in the console that {self.args.service} should stop following its repository.")
+
+    def github_unlink(self) -> None:
+        self.confirm(self.client.request_unlink(self.args.account),
+                     f"Confirm in the console that {self.args.account} should be unlinked from this workspace.")
+
+    def builds(self) -> None:
+        items = self.client.builds(self.args.service)
+
+        def render(rows) -> None:
+            table([[i["createdAt"][:16].replace("T", " "), state(i), (i["commit"] or "")[:8], i["trigger"], i["buildId"]]
+                   for i in rows], ["STARTED (UTC)", "STATUS", "COMMIT", "TRIGGER", "ID"])
+            if self.args.log and rows:
+                print()
+                print("\n".join(clean(line) for line in (rows[0].get("log") or "No output yet.").splitlines()))
+        self.show(items, render)
+
+    # --- workspace, for reading
+
+    def registry(self) -> None:
+        self.show(self.client.registry(), lambda data: table(
+            [[i["username"], i["createdAt"][:10], i["credentialId"]] for i in data["items"]], ["USERNAME", "CREATED", "ID"]))
+
+    def registry_create(self) -> None:
+        self.confirm(self.client.request_action("registry_create"),
+                     "Confirm in the console. The password is shown there once.")
+
+    def registry_revoke(self) -> None:
+        self.confirm(self.client.request_action("registry_revoke", credentialId=self.args.credential),
+                     "Confirm in the console that this push access should end.")
+
+    def activity(self) -> None:
+        self.show(self.client.activity(), lambda items: table(
+            [[i["occurredAt"][:16].replace("T", " "), i["event"].replace("_", " "), i["memberName"], i["source"], i["outcome"]]
+             for i in items], ["TIME (UTC)", "EVENT", "MEMBER", "FROM", "RESULT"]))
+
+    def billing(self) -> None:
+        def render(data) -> None:
+            if not data["collectionEnabled"]:
+                print("Nothing is charged during the pilot. Invoices are examples.")
+            table([[i["number"], i["period"], i["total"], i["status"]] for i in data["invoices"]],
+                  ["INVOICE", "PERIOD", f"TOTAL ({data['currency']})", "STATUS"])
+        self.show(self.client.billing(), render)
 
     # --- domains
 
@@ -248,8 +346,8 @@ class App:
         self.show(self.client.verify_domain(self.args.hostname), self._records)
 
     def domains_remove(self) -> None:
-        self.client.remove_domain(self.args.hostname)
-        self.said({"hostname": self.args.hostname, "removing": True}, f"Removing {self.args.hostname}.")
+        self.confirm(self.client.request_domain_removal(self.args.hostname),
+                     f"Confirm in the console that {self.args.hostname} should be disconnected.")
 
     # --- usage
 
@@ -320,8 +418,22 @@ class App:
             ["BACKUP", "STATUS", "CREATED (UTC)"]))
 
     def db_restore(self) -> None:
-        self.said(self.client.restore_backup(self.args.project, self.args.backup, self.args.name),
-                  f"Restoring into a new database named {self.args.name}. The original is not changed.")
+        self.confirm(self.client.request_restore(self.args.project, self.args.backup, self.args.name),
+                     f"Confirm the restore in the console. It creates a new database named {self.args.name}; "
+                     "the original stays, and DATABASE_URL moves to the copy on the next deployment.")
+
+    def db_delete(self) -> None:
+        self.confirm(self.client.request_database_delete(self.args.project, self.args.name),
+                     f"Confirm in the console that {self.args.name} and all its data should be deleted.")
+
+    def db_status(self) -> None:
+        def render(data) -> None:
+            print(f"{data['database']['name']}: {data['database']['status']}")
+            if data["servicesWithConnection"]:
+                print("Has DATABASE_URL: " + ", ".join(clean(i) for i in data["servicesWithConnection"]))
+            if data["servicesToDeploy"]:
+                print("Deploy to receive DATABASE_URL: " + ", ".join(clean(i) for i in data["servicesToDeploy"]))
+        self.show(self.client.database_delivery(self.args.project, self.args.name), render)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -357,8 +469,12 @@ def build_parser() -> argparse.ArgumentParser:
     wait = [arg("--wait", action="store_true", help="wait until the deployment is ready or fails"),
             arg("--timeout", type=int, default=900, metavar="SECONDS", help="how long --wait waits (default 900)")]
 
-    add(top, "login", App.login, "Connect this computer. You approve it in the console.",
+    console = [arg("--wait", action="store_true", help="wait until you confirm in the console"),
+               arg("--no-browser", action="store_true", help="do not open the browser")]
+
+    add(top, "login", App.login, "Connect this computer. You approve it in the console, and can lower the access there.",
         arg("--read-only", action="store_true", help="ask for reading only"),
+        arg("--deploy-only", action="store_true", help="ask for reading and deploying, not databases, variables, GitHub or domains"),
         arg("--name", help="name shown in the console (default: this computer's name)"),
         arg("--no-browser", action="store_true", help="do not open the browser"))
     add(top, "logout", App.logout, "Remove this computer's access")
@@ -385,13 +501,15 @@ def build_parser() -> argparse.ArgumentParser:
 
     env = group("env", "Variables and secrets of a service", App.env, service)
     add(env, "set", App.env_set, "Save a value. It is asked for, or read from standard input.", service, arg("name", metavar="NAME"))
-    add(env, "unset", App.env_unset, "Delete a variable", service, arg("name", metavar="NAME"))
+    add(env, "unset", App.env_unset, "Delete a variable", service, arg("name", metavar="NAME"), *console)
+    add(env, "generate", App.env_generate, "Save a random secret, shown once in the console", service,
+        arg("name", metavar="NAME"), *console)
 
     domains = group("domains", "Custom domains", App.domains, project)
     add(domains, "add", App.domains_add, "Connect your domain, or create an Ezytech address", service,
         arg("hostname", nargs="?", help="a subdomain you own; leave it out to get an Ezytech address"))
     add(domains, "verify", App.domains_verify, "Check DNS and the certificate", arg("hostname"))
-    add(domains, "remove", App.domains_remove, "Disconnect a domain", arg("hostname"))
+    add(domains, "remove", App.domains_remove, "Disconnect a domain", arg("hostname"), *console)
 
     add(top, "budget", App.budget, "Show this month's budget and the workspace limits")
     add(top, "usage", App.usage, "Show daily CPU, memory and data transfer",
@@ -403,7 +521,27 @@ def build_parser() -> argparse.ArgumentParser:
     add(database, "backup", App.db_backup, "Back up now", project, arg("name"))
     add(database, "backups", App.db_backups, "List backups", project)
     add(database, "restore", App.db_restore, "Restore a backup into a new database", project,
-        arg("backup", metavar="BACKUP_ID"), arg("name", metavar="NEW_NAME"))
+        arg("backup", metavar="BACKUP_ID"), arg("name", metavar="NEW_NAME"), *console)
+    add(database, "status", App.db_status, "Show a database and which services have its connection", project, arg("name"))
+    add(database, "delete", App.db_delete, "Delete a database", project, arg("name"), *console)
+
+    github = group("github", "GitHub accounts and repositories", App.github)
+    add(github, "repositories", App.github_repositories, "List repositories you can connect")
+    add(github, "connect", App.github_connect, "Build a service from a repository", service,
+        arg("repository", metavar="OWNER/REPOSITORY"), arg("--branch", default="main"),
+        arg("--folder", default=".", help="build folder (default: the repository root)"),
+        arg("--dockerfile", metavar="PATH", help="path from the repository root (default: Dockerfile in the folder)"),
+        arg("--replicas", type=int, default=1, choices=(1, 2, 3)))
+    add(github, "disconnect", App.github_disconnect, "Stop following a repository", service, *console)
+    add(github, "unlink", App.github_unlink, "Unlink a GitHub account from this workspace", arg("account"), *console)
+    add(top, "builds", App.builds, "Show recent builds", arg("service", nargs="?", metavar="PROJECT/SERVICE"),
+        arg("--log", action="store_true", help="also print the output of the newest build"))
+
+    registry = group("registry", "Image push access", App.registry)
+    add(registry, "create", App.registry_create, "Create push access; the password appears in the console", *console)
+    add(registry, "revoke", App.registry_revoke, "End push access", arg("credential", metavar="ID"), *console)
+    add(top, "activity", App.activity, "Show recent activity (owners and admins)")
+    add(top, "billing", App.billing, "Show invoices")
     return parser
 
 
@@ -421,7 +559,7 @@ def main(argv: list[str] | None = None) -> int:
         if code == "tool_credential_invalid":
             message = "Your access has ended. Run: ezytech login"
         elif code == "insufficient_scope":
-            message = "This computer has read-only access. To change things, run: ezytech login"
+            message = "This computer's access does not include that. Run: ezytech login"
     except (NetworkError, StoreError, ValueError) as error:
         code, message, request_id = "error", str(error), None
     except KeyboardInterrupt:
