@@ -329,13 +329,19 @@ class Client:
             raise ApiError(422, "invalid_reference", "Use the request ID that came with the console link.")
         return self.call("GET", self._path("tool-actions", action_id))
 
-    def wait_for_action(self, action: dict, *, timeout: float = 900) -> dict:
+    def wait_for_action(self, action: dict, *, timeout: float = 900, ongoing: tuple = ("pending", "confirmed")) -> dict:
         deadline = time.monotonic() + timeout
         while True:
             current = self.action(action["actionId"])
-            if current["status"] not in ("pending", "confirmed") or time.monotonic() >= deadline:
+            if current["status"] not in ongoing or time.monotonic() >= deadline:
                 return current
             self._sleep(4)
+
+    def claim_registry_login(self, action_id: str) -> dict:
+        """The push credential for this computer, given once after the member confirmed. Contains a password."""
+        if _UUID.fullmatch(action_id) is None:
+            raise ApiError(422, "invalid_reference", "Use the request ID that came with the console link.")
+        return self.call("POST", self._path("tool-actions", action_id, "claim"), retry=False)
 
     def request_variable(self, reference: str, name: str, *, generate: bool = False) -> dict:
         return self.request_action("variable_generate" if generate else "variable_input",

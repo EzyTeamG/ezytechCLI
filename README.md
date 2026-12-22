@@ -37,7 +37,15 @@ ezytech rollback shop/web --wait
 ezytech stop shop/web
 ```
 
-Pushing images needs a push credential: run `ezytech registry create`, or open Image registry in the console.
+To push images, sign Docker (or Podman) in on this computer:
+
+```bash
+ezytech registry login
+```
+
+You confirm in the console, and Docker receives its own credential. Nobody sees or copies a password. Each computer has
+its own, listed by `ezytech registry` and ended by `ezytech registry revoke ID` or `ezytech logout`. Without a system
+keychain, Docker keeps the password in a file of your user account. For CI, use `ezytech registry create` instead.
 
 ```bash
 ezytech github                            # linked accounts and connected repositories

@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 from urllib.error import HTTPError
 
-from ezytech import cli, client as client_module
+from ezytech import cli, containers, client as client_module
 from ezytech.client import ApiError, Client, check_url
 from ezytech.store import CredentialStore, StoreError
 
@@ -295,6 +295,37 @@ class CliTests(unittest.TestCase):
                 self.assertEqual(self.api.sent("POST", f"{BASE}/tool-actions")[-1]["body"], body)
         self.assertFalse([r for r in self.api.requests if r["method"] == "DELETE"])
         cli.webbrowser.open.assert_called()
+
+    def test_docker_signs_in_after_confirmation_and_the_password_is_never_shown(self):
+        self.action(kind="registry_login", status="confirmed")
+        credential = {"registry": "registry.127.0.0.1", "repositoryPrefix": "customers/x/", "username": "ws-1", "password": "pw-synthetic"}
+        self.api.routes[("POST", f"{BASE}/tool-actions/{self.ACTION}/claim")] = [(200, credential)]
+        done = mock.Mock(returncode=0, stdout="", stderr="")
+        with mock.patch("ezytech.containers.shutil.which", return_value="/usr/bin/docker"), \
+                mock.patch("ezytech.containers.subprocess.run", return_value=done) as run:
+            for argv in (("registry", "login"), ("registry", "login", "--json")):
+                code, out, err = self.run_cli(*argv)
+                self.assertEqual(code, 0, err)
+                self.assertNotIn("pw-synthetic", out + err)
+            self.assertNotIn("pw-synthetic", str(run.call_args.args))
+            self.assertEqual(run.call_args.kwargs["input"], "pw-synthetic")
+            run.reset_mock()
+            self.action(kind="registry_login", status="declined")
+            self.assertEqual(self.run_cli("registry", "login")[0], 1)
+            run.assert_not_called()
+
+    def test_a_docker_refusal_is_retried_and_hides_the_password(self):
+        credential = {"registry": "registry.example.test", "username": "ws-1", "password": "pw-synthetic"}
+        early = mock.Mock(returncode=1, stdout="", stderr="401 Unauthorized")
+        with mock.patch("ezytech.containers.subprocess.run", side_effect=[early, mock.Mock(returncode=0)]):
+            self.assertEqual(containers.sign_in("docker", credential, site="https://example.test", sleep=lambda _s: None)["username"], "ws-1")
+        broken = mock.Mock(returncode=1, stdout="", stderr="cannot save pw-synthetic")
+        with mock.patch("ezytech.containers.subprocess.run", return_value=broken), self.assertRaises(ApiError) as caught:
+            containers.sign_in("docker", credential, site="https://example.test")
+        self.assertNotIn("pw-synthetic", caught.exception.message)
+        for bad in ({**credential, "registry": "--help"}, {**credential, "registry": "docker.io"}, {**credential, "username": "-x"}, {**credential, "password": ""}):
+            with self.assertRaises(ApiError):
+                containers.sign_in("docker", bad, site="https://example.test")
 
     def test_a_confirmed_database_change_is_still_waited_for(self):
         self.action(status="confirmed")

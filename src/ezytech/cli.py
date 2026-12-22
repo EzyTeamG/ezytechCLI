@@ -12,6 +12,7 @@ import sys
 import webbrowser
 
 from . import __version__
+from . import containers
 from .client import DEFAULT_URL, ApiError, Client, NetworkError
 from .store import CredentialStore, StoreError
 
@@ -61,20 +62,20 @@ class App:
         else:
             render(data)
 
+    def opened(self, action: dict) -> None:
+        # Never open an address outside the API's own site.
+        if not self.args.no_browser and action["url"].startswith(self.client.url + "/"):
+            webbrowser.open(action["url"])
+
     def confirm(self, action: dict, what: str) -> None:
         """Hand over to the console: deletions, restores and shared secrets are finished there."""
-        def opened() -> None:
-            # Never open an address outside the API's own site.
-            if not self.args.no_browser and action["url"].startswith(self.client.url + "/"):
-                webbrowser.open(action["url"])
-
         if not self.args.wait:
             def render(_data) -> None:
                 print(f"{what}\nOpen {clean(action['url'])}\nThe link works once, until {action['expiresAt'][11:16]} UTC.")
-                opened()
+                self.opened(action)
             return self.show(action, render)
         print(f"{what}\nOpen {clean(action['url'])}\nWaiting…", file=sys.stderr)
-        opened()
+        self.opened(action)
         result = self.client.wait_for_action(action)
         if result["status"] in ("confirmed", "unknown"):
             raise ApiError(409, "not_verified", "You confirmed it, but the result is not known yet. Check it with: ezytech db list PROJECT")
@@ -294,7 +295,33 @@ class App:
 
     def registry(self) -> None:
         self.show(self.client.registry(), lambda data: table(
-            [[i["username"], i["createdAt"][:10], i["credentialId"]] for i in data["items"]], ["USERNAME", "CREATED", "ID"]))
+            [[i["username"], i.get("label") or "-", i["createdAt"][:10], i["credentialId"]] for i in data["items"]],
+            ["USERNAME", "COMPUTER OR TOOL", "CREATED", "ID"]))
+
+    def registry_login(self) -> None:
+        engine = containers.find_engine()
+        action = self.client.request_action("registry_login")
+        print(f"Confirm in the console that this computer may push images.\nOpen {clean(action['url'])}\nWaiting…", file=sys.stderr)
+        self.opened(action)
+        status = self.client.wait_for_action(action, ongoing=("pending",))["status"]
+        if status != "confirmed":
+            raise ApiError(409, "not_confirmed", f"Nothing was changed: the request is {status}.")
+        result = containers.sign_in(engine, self.client.claim_registry_login(action["actionId"]), site=self.client.url)
+
+        def render(_data) -> None:
+            print(f"{engine} on this computer can now push to {clean(result['imagePrefix'])}")
+            if result["passwordStoredIn"] == "file":
+                print(f"Note: {engine} keeps the password in a file of your user account. A system keychain is safer: "
+                      "https://docs.docker.com/go/credential-store/")
+            print("End it with: ezytech registry logout")
+        self.show(result, render)
+
+    def registry_logout(self) -> None:
+        data = self.client.registry()
+        containers.sign_out(containers.find_engine(), data["registry"])
+        self.said({"registry": data["registry"], "signedOut": True},
+                  "Signed out on this computer. To end the credential itself, run: ezytech registry revoke ID "
+                  "(find it with ezytech registry), or ezytech logout.")
 
     def registry_create(self) -> None:
         self.confirm(self.client.request_action("registry_create"),
@@ -539,6 +566,9 @@ def build_parser() -> argparse.ArgumentParser:
         arg("--log", action="store_true", help="also print the output of the newest build"))
 
     registry = group("registry", "Image push access", App.registry)
+    add(registry, "login", App.registry_login, "Sign Docker in on this computer after you confirm in the console",
+        arg("--no-browser", action="store_true", help="do not open the browser"))
+    add(registry, "logout", App.registry_logout, "Sign Docker out on this computer")
     add(registry, "create", App.registry_create, "Create push access; the password appears in the console", *console)
     add(registry, "revoke", App.registry_revoke, "End push access", arg("credential", metavar="ID"), *console)
     add(top, "activity", App.activity, "Show recent activity (owners and admins)")
