@@ -52,6 +52,13 @@ def check_url(url: str, *, internal: bool = False) -> str:
 _NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?")
 
 
+# The database API sends a code without a sentence.
+_MESSAGES = {
+    "lab_capacity_reached": "This project already has the maximum number of databases: one, plus one restored copy.",
+    "operation_conflict": "Another change to this database is still running. Try again when it is ready.",
+}
+
+
 class Client:
     def __init__(self, token: str | None = None, *, url: str = DEFAULT_URL, agent: str = "ezytech-cli",
                  timeout: float = 30, sleep: Callable[[float], None] = time.sleep,
@@ -138,7 +145,7 @@ class Client:
         code = inner.get("code")
         if not isinstance(code, str):
             code = "rate_limited" if failure.code == 429 else "unavailable"
-        message = inner.get("message")
+        message = inner.get("message") or _MESSAGES.get(code)
         return ApiError(
             failure.code, code,
             message if isinstance(message, str) else f"The request failed ({code.replace('_', ' ')}).",

@@ -11,6 +11,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
+from urllib.error import HTTPError
 
 from ezytech import cli, client as client_module
 from ezytech.client import ApiError, Client, check_url
@@ -301,6 +302,10 @@ class CliTests(unittest.TestCase):
             (200, {"actionId": self.ACTION, "kind": "database_delete", "status": "done", "expiresAt": "x"}))
         self.assertEqual(self.run_cli("registry", "create", "--wait")[0], 0)
         self.assertEqual(len(self.api.sent("GET", f"{BASE}/tool-actions/{self.ACTION}")), 3)
+
+    def test_a_full_project_is_explained(self):
+        error = Client._error(HTTPError("u", 409, "x", {}, io.BytesIO(b'{"error": {"code": "lab_capacity_reached"}}')))
+        self.assertIn("maximum number of databases", error.message)
 
     def test_waiting_reports_what_the_member_decided(self):
         self.action(status="done")
