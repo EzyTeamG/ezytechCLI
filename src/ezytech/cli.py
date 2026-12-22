@@ -20,6 +20,7 @@ _DIGEST_IMAGE = re.compile(r"^\S+@sha256:[0-9a-f]{64}$")
 _CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 _REASONS = {
     "waiting_for_capacity": "waiting for a server to start",
+    "workspace_full": "the workspace limit is in use; stop a service or lower its replicas",
     "image_pull_failed": "the image could not be pulled",
     "workload_failed": "the app did not stay up or did not pass its health check",
     "deployment_timeout": "the app was not ready in time",
