@@ -47,6 +47,14 @@ def table(rows: list[list], headers: list[str]) -> None:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
 
 
+def _between(low: int, high: int):
+    def number(text: str) -> int:
+        if not (text.isascii() and text.isdigit() and low <= int(text) <= high):
+            raise argparse.ArgumentTypeError(f"must be a number from {low} to {high}")
+        return int(text)
+    return number
+
+
 def state(item: dict) -> str:
     reason = item.get("reason")
     return f"{item['status']} ({_REASONS.get(reason, reason)})" if reason else item["status"]
@@ -332,9 +340,16 @@ class App:
                      "Confirm in the console that this push access should end.")
 
     def activity(self) -> None:
-        self.show(self.client.activity(), lambda items: table(
-            [[i["occurredAt"][:16].replace("T", " "), i["event"].replace("_", " "), i["memberName"], i["source"], i["outcome"]]
-             for i in items], ["TIME (UTC)", "EVENT", "MEMBER", "FROM", "RESULT"]))
+        def result(item: dict) -> str:
+            reason = item.get("reason")
+            return f"{item['outcome']} ({_REASONS.get(reason, reason.replace('_', ' '))})" if reason else item["outcome"]
+        items = self.client.activity(source=self.args.source, days=self.args.days, failed=self.args.failed, limit=self.args.limit)
+        self.show(items, lambda items: table(
+            [[i["occurredAt"][:16].replace("T", " "), i["event"].replace("_", " "), i.get("service") or "", i["memberName"],
+              i["source"], result(i)] for i in items], ["TIME (UTC)", "EVENT", "SERVICE", "MEMBER", "FROM", "RESULT"]))
+        if len(items) == self.args.limit:
+            more = " Use --limit, up to 500." if self.args.limit < 500 else " Use --days or --source to narrow them."
+            print(f"These are the newest {self.args.limit}; there may be older ones.{more}", file=sys.stderr)
 
     def billing(self) -> None:
         def render(data) -> None:
@@ -571,7 +586,11 @@ def build_parser() -> argparse.ArgumentParser:
     add(registry, "logout", App.registry_logout, "Sign Docker out on this computer")
     add(registry, "create", App.registry_create, "Create push access; the password appears in the console", *console)
     add(registry, "revoke", App.registry_revoke, "End push access", arg("credential", metavar="ID"), *console)
-    add(top, "activity", App.activity, "Show recent activity (owners and admins)")
+    add(top, "activity", App.activity, "Show recent activity (owners and admins)",
+        arg("--source", choices=("console", "cli", "mcp", "platform"), help="only what came from here"),
+        arg("--days", type=_between(1, 365), metavar="N", help="only the last N days"),
+        arg("--failed", action="store_true", help="only what failed, with the reason"),
+        arg("--limit", type=_between(1, 500), default=50, metavar="N", help="how many to show, up to 500 (default: 50)"))
     add(top, "billing", App.billing, "Show invoices")
     return parser
 

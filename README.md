@@ -76,7 +76,11 @@ ezytech usage --days 7                    # CPU, memory and data transfer per da
 ezytech budget                            # this month's budget and the workspace limits
 ezytech billing                           # invoices
 ezytech activity                          # who did what, for owners and admins
+ezytech activity --source mcp --days 7    # what AI tools did this week
+ezytech activity --failed                 # deployments and builds that failed, and why
 ```
+
+`ezytech activity` does not hold builds started by a push to GitHub; `ezytech builds` does.
 
 In `ezytech usage`, `unknown` means the day was not measured, which is not the same as zero. Ezytech does not charge yet.
 

@@ -179,6 +179,26 @@ class CliTests(unittest.TestCase):
         self.assertEqual((code, len(self.api.sent("POST", path))), (1, 1))
         self.assertIn("Disabled.", err)
 
+    def test_activity_filters_and_shows_why_something_failed(self) -> None:
+        path = f"/v1/workspaces/{WORKSPACE}/activity"
+        event = {"event": "deployment_queued", "outcome": "failure", "occurredAt": "2031-01-02T10:00:00Z", "memberName": "Sam",
+                 "source": "mcp", "service": "shop/web", "reason": "image_pull_failed"}
+        self.api.routes[("GET", path)] = [(200, {"items": [event]})]
+        code, out, err = self.run_cli("activity", "--source", "mcp", "--days", "7", "--failed", "--limit", "1")
+        self.assertEqual(code, 0)
+        self.assertIn("shop/web", out)
+        self.assertIn("failure (the image could not be pulled)", out)
+        self.assertIn("newest 1", err)
+        self.assertEqual(self.api.sent("GET", path)[-1]["path"], path + "?limit=1&source=mcp&days=7&failed=true")
+        # A server that does not send the newer fields still works, and JSON stays clean.
+        self.api.routes[("GET", path)] = [(200, {"items": [{k: v for k, v in event.items() if k not in ("service", "reason")}]})]
+        code, out, err = self.run_cli("activity", "--json")
+        self.assertEqual((code, err, len(json.loads(out))), (0, "", 1))
+        self.assertEqual(self.api.sent("GET", path)[-1]["path"], path + "?limit=50")
+        for bad in (("--days", "0"), ("--limit", "501"), ("--source", "github")):
+            with self.assertRaises(SystemExit):
+                self.run_cli("activity", *bad)
+
     def test_usage_shows_unknown_apart_from_zero(self):
         self.api.routes[("GET", f"{BASE}/usage")] = [(200, {"days": [
             {"date": "2031-01-01", "cpuCoreHours": None, "memoryGibHours": None, "ingressBytes": None,

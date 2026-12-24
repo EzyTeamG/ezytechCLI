@@ -412,9 +412,12 @@ class Client:
     def registry(self) -> dict:
         return self.call("GET", self._path("registry-credentials"))
 
-    def activity(self) -> list[dict]:
-        """The last 50 events. Needs an owner or admin."""
-        return self.call("GET", self._path("activity"))["items"]
+    def activity(self, *, source: str | None = None, days: int | None = None, failed: bool = False,
+                 limit: int = 50) -> list[dict]:
+        """Recent events, newest first. Needs an owner or admin."""
+        query = {"limit": limit, **({"source": source} if source else {}), **({"days": days} if days else {}),
+                 **({"failed": "true"} if failed else {})}
+        return self.call("GET", self._path("activity") + "?" + parse.urlencode(query))["items"]
 
     def billing(self) -> dict:
         return self.call("GET", self._path("billing"))
