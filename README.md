@@ -32,7 +32,7 @@ ezytech services create shop/web --port 8080 --health-path /healthz
 ezytech deploy shop/web --image PATH/web@sha256:… --wait
 ezytech build shop/web                    # or build the connected GitHub repository
 ezytech status shop/web
-ezytech logs shop/web
+ezytech logs shop/web                     # a failed deployment shows its last output in status
 ezytech rollback shop/web --wait
 ezytech stop shop/web
 ```

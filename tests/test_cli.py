@@ -242,9 +242,15 @@ class CliTests(unittest.TestCase):
         self.assertEqual(out.count("waiting for a server"), 1)
         self.assertIn("ready", out)
         self.api.routes[("GET", path)] = [(200, {"items": [self.api.deployment("failed", reason="workload_failed")]})]
-        code, _out, err = self.run_cli("deploy", "shop/web", "--image", IMAGE, "--wait")
+        self.api.routes[("GET", f"{BASE}/deployments/{DEPLOYMENT}/logs")] = [(200, {"nextCursor": None, "items": [
+            {"observedAt": "2026-01-01T00:00:00Z", "message": "PermissionError: clients.json\x1b[2J"}]})]
+        code, out, err = self.run_cli("deploy", "shop/web", "--image", IMAGE, "--wait")
         self.assertEqual(code, 1)
         self.assertIn("ezytech logs", err)
+        for command in (out, self.run_cli("status", "shop/web")[1]):
+            self.assertIn("PermissionError: clients.json", command)
+            self.assertNotIn("\x1b", command)
+        self.assertIn("--deployment " + DEPLOYMENT, self.run_cli("logs", "shop/web")[2])
 
     def test_logs_are_ordered_paged_and_free_of_terminal_codes(self):
         path = f"{BASE}/deployments/{DEPLOYMENT}/logs"

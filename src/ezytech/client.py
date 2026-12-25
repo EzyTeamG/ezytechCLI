@@ -283,6 +283,13 @@ class Client:
                 error.message = error.args[0]
             raise
 
+    def failure(self, reference: str, *, limit: int = 15) -> dict | None:
+        """The newest deployment when it failed or keeps crashing, with its last output."""
+        newest = max(self.deployments(reference), key=lambda item: item["revision"], default=None)
+        if newest is None or not (newest["status"] == "failed" or newest.get("reason") == "workload_failed"):
+            return None
+        return {"deployment": newest, "lines": self.logs(reference, deployment_id=newest["deploymentId"], limit=limit)}
+
     def logs(self, reference: str, *, deployment_id: str | None = None, limit: int = 100) -> list[dict]:
         """Return the newest lines, oldest first."""
         if deployment_id is None:

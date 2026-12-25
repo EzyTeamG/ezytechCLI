@@ -23,8 +23,8 @@ _REASONS = {
     "waiting_for_capacity": "waiting for a server to start",
     "workspace_full": "the workspace limit is in use; stop a service or lower its replicas",
     "image_pull_failed": "the image could not be pulled",
-    "workload_failed": "the app did not stay up or did not pass its health check",
-    "deployment_timeout": "the app was not ready in time",
+    "workload_failed": "the app stopped or failed its health check",
+    "deployment_timeout": "the app did not answer its health check in time",
     "reconcile_error": "an Ezytech error; it is retried",
     "registry_not_allowed": "this image registry is not enabled",
 }
@@ -179,10 +179,26 @@ class App:
         if self.args.json:
             self.show(deployment, None)
         if deployment["status"] != "ready":
-            raise ApiError(409, "deployment_failed", f"Not deployed. See the output with: ezytech logs {self.args.service} "
+            if not self.args.json and deployment["status"] == "failed":
+                self._failure()
+            raise ApiError(409, "deployment_failed", f"Not deployed. See all output with: ezytech logs {self.args.service} "
                                                     f"--deployment {deployment['deploymentId']}")
         if not self.args.json:
             self._addresses(self.client.addresses(self.args.service))
+
+    def _failed(self, limit: int) -> dict | None:
+        try:
+            return self.client.failure(self.args.service, limit=limit)
+        except (ApiError, NetworkError):
+            return None  # extra help only; the command itself has its answer
+
+    def _failure(self) -> None:
+        failure = self._failed(15)
+        if failure is None or not failure["lines"]:
+            return
+        print(f"\nLast output of deployment {failure['deployment']['revision']}:")
+        for line in failure["lines"]:
+            print(f"  {line['observedAt'][:19]}  {clean(line['message'])}")
 
     @staticmethod
     def _addresses(items: list[dict]) -> None:
@@ -218,10 +234,17 @@ class App:
             table([[i["revision"], "active" if i["deploymentId"] == service["activeDeploymentId"] else "",
                     state(i), i["replicas"], i["createdAt"][:16].replace("T", " "), i["deploymentId"]] for i in items[:10]],
                   ["REVISION", "", "STATUS", "REPLICAS", "CREATED (UTC)", "ID"])
+            self._failure()
         self.show({"service": service, "deployments": items, "addresses": addresses}, render)
 
     def logs(self) -> None:
         lines = self.client.logs(self.args.service, deployment_id=self.args.deployment, limit=self.args.lines)
+        if self.args.deployment is None and not self.args.json:
+            failure = self._failed(1)
+            if failure is not None:
+                failed = failure["deployment"]
+                print(f"Deployment {failed['revision']} failed. See its output with: ezytech logs {self.args.service} "
+                      f"--deployment {failed['deploymentId']}", file=sys.stderr)
 
         def render(items) -> None:
             if not items:
