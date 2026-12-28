@@ -340,6 +340,28 @@ class CliTests(unittest.TestCase):
             self.assertEqual(self.run_cli("registry", "login")[0], 1)
             run.assert_not_called()
 
+    def test_a_top_up_is_confirmed_and_paid_in_the_browser(self):
+        bill = {"currency": "SAR", "collectionEnabled": False, "invoices": [], "topups": [], "stoppedForPayment": True, "balance": {
+            "available": "37.50", "paid": "37.50", "bonus": "0.00", "offer": "0.00", "auto": {"enabled": False, "belowUsd": None, "amountUsd": None}}}
+        self.api.routes[("GET", f"{BASE}/billing")] = [(200, bill)]
+        self.action(kind="topup")
+        code, out, err = self.run_cli("topup", "10")
+        self.assertEqual((code, self.api.sent("POST", f"{BASE}/tool-actions")[-1]["body"]), (0, {"kind": "topup", "target": {"amountUsd": "10"}}), err)
+        self.assertIn(f"/console/#/confirm/{self.ACTION}", out)
+        self.action(kind="topup", status="done")
+        code, out, err = self.run_cli("topup", "10", "--wait")
+        self.assertEqual(code, 0, err)
+        self.assertIn("Balance: 37.50 SAR", out)
+        self.assertIn("ezytech topup 10", self.run_cli("balance")[1])
+        for status, message in (("declined", "Nothing was charged"), ("unknown", "has not arrived yet")):
+            self.action(kind="topup", status=status)
+            code, _, err = self.run_cli("topup", "10", "--wait")
+            self.assertEqual(code, 1)
+            self.assertIn(message, err)
+        self.assertEqual(self.run_cli("topup", "ten")[0], 1)
+        self.api.routes[("GET", f"{BASE}/billing")] = [(200, {**bill, "balance": None})]
+        self.assertIn("no prepaid balance", self.run_cli("balance")[1])
+
     def test_a_docker_refusal_is_retried_and_hides_the_password(self):
         credential = {"registry": "registry.example.test", "username": "ws-1", "password": "pw-synthetic"}
         early = mock.Mock(returncode=1, stdout="", stderr="401 Unauthorized")

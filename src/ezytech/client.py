@@ -344,6 +344,13 @@ class Client:
                 return current
             self._sleep(4)
 
+    def request_topup(self, amount_usd: str) -> dict:
+        """A console link where an owner or admin confirms and pays. Nothing is charged by this call."""
+        amount = str(amount_usd).strip().lstrip("$")
+        if re.fullmatch(r"\d{1,4}(\.\d{1,2})?", amount) is None:
+            raise ApiError(422, "invalid_amount", "Give the amount in US dollars, such as 10 or 12.50.")
+        return self.request_action("topup", amountUsd=amount)
+
     def claim_registry_login(self, action_id: str) -> dict:
         """The push credential for this computer, given once after the member confirmed. Contains a password."""
         if _UUID.fullmatch(action_id) is None:

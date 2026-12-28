@@ -378,9 +378,38 @@ class App:
         def render(data) -> None:
             if not data["collectionEnabled"]:
                 print("Nothing is charged during the pilot. Invoices are examples.")
-            table([[i["number"], i["period"], i["total"], i["status"]] for i in data["invoices"]],
-                  ["INVOICE", "PERIOD", f"TOTAL ({data['currency']})", "STATUS"])
+            table([[i["number"], i["period"] or i["issuedAt"][:10], i["total"], i["status"]] for i in data["invoices"]],
+                  ["INVOICE", "PERIOD OR DAY", f"TOTAL ({data['currency']})", "STATUS"])
         self.show(self.client.billing(), render)
+
+    def balance(self) -> None:
+        data = self.client.billing()
+
+        def render(data) -> None:
+            balance = data.get("balance")
+            if balance is None:
+                return print("This workspace has no prepaid balance. Nothing is charged during the pilot.")
+            print(f"Balance: {balance['available']} {data['currency']} (paid {balance['paid']}, extra {balance['bonus']}, offers {balance['offer']})")
+            auto = balance["auto"]
+            print(f"Automatic top-up: ${auto['amountUsd']} when the balance falls below ${auto['belowUsd']}" if auto["enabled"]
+                  else "Automatic top-up: off. Turn it on in the console.")
+            if data.get("stoppedForPayment"):
+                print("Your apps are stopped because the balance is used up. Add balance with: ezytech topup 10")
+        self.show({key: data.get(key) for key in ("currency", "displayCurrency", "balance", "topups", "stoppedForPayment")}, render)
+
+    def topup(self) -> None:
+        action = self.client.request_topup(self.args.amount)
+        what = f"Confirm the ${self.args.amount} top-up in the console, then pay on PayPal's page."
+        if not self.args.wait:
+            return self.confirm(action, what)
+        print(f"{what}\nOpen {clean(action['url'])}\nWaiting…", file=sys.stderr)
+        self.opened(action)
+        status = self.client.wait_for_action(action)["status"]
+        if status in ("confirmed", "unknown"):
+            raise ApiError(409, "not_verified", "The payment has not arrived yet. Check later with: ezytech balance")
+        if status != "done":
+            raise ApiError(409, "not_confirmed", f"Nothing was charged: the request is {status}.")
+        self.balance()
 
     # --- domains
 
@@ -615,6 +644,9 @@ def build_parser() -> argparse.ArgumentParser:
         arg("--failed", action="store_true", help="only what failed, with the reason"),
         arg("--limit", type=_between(1, 500), default=50, metavar="N", help="how many to show, up to 500 (default: 50)"))
     add(top, "billing", App.billing, "Show invoices")
+    add(top, "balance", App.balance, "Show the prepaid balance")
+    add(top, "topup", App.topup, "Add balance: you confirm and pay in the browser",
+        arg("amount", help="US dollars, 5 or more"), *console)
     return parser
 
 

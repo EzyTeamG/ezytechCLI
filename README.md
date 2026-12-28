@@ -75,6 +75,8 @@ ezytech db restore shop BACKUP_ID main-restored
 ezytech usage --days 7                    # CPU, memory and data transfer per day
 ezytech budget                            # this month's budget and the workspace limits
 ezytech billing                           # invoices
+ezytech balance                           # prepaid balance
+ezytech topup 10 --wait                   # add $10: you confirm and pay in the browser
 ezytech activity                          # who did what, for owners and admins
 ezytech activity --source mcp --days 7    # what AI tools did this week
 ezytech activity --failed                 # deployments and builds that failed, and why
