@@ -57,6 +57,7 @@ _MESSAGES = {
     "lab_capacity_reached": "This project already has the maximum number of databases of this type: one, plus one restored copy.",
     "engine_unavailable": "This database type is not available. Run \"ezytech db types PROJECT\" to see the types.",
     "backup_unsupported": "This database is a cache. It has no backups.",
+    "engine_capacity_reached": "No place is free for a new cache right now. Try again later or contact support.",
     "name_in_use": "This project already has a database with that name.",
     "operation_conflict": "Another change to this database is still running. Try again when it is ready.",
 }

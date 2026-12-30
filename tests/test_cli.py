@@ -444,6 +444,13 @@ class CliTests(unittest.TestCase):
         self.assertIn("DATABASE_URL", self.run_cli("db", "create", "shop", "main")[1])
         self.assertEqual([call["body"] for call in self.api.sent("POST", path)],
                          [{"engine": "mysql", "name": "main"}, {"engine": "postgresql", "name": "main", "version": "18.7"}])
+        engines = f"/v1/projects/{PROJECT}/database-engines"
+        self.api.routes[("GET", engines)] = [(200, {"items": [
+            {"engine": "store", "label": "Store", "version": "1", "variable": "STORE_URL", "backups": False, "limitBytes": 268435456}]})]
+        code, _, said = self.run_cli("db", "create", "shop", "tmp", "--type", "store")
+        self.assertTrue(code and "no backups" in said and "--yes" in said, said)
+        self.assertEqual(len(self.api.sent("POST", path)), 2)
+        self.assertIn("STORE_URL", self.run_cli("db", "create", "shop", "tmp", "--type", "store", "--yes")[1])
         self.api.routes[("POST", path)] = [(422, {"error": {"code": "engine_unavailable"}})]
         self.assertIn("db types", self.run_cli("db", "create", "shop", "main", "--type", "nope")[2])
 

@@ -492,6 +492,13 @@ class App:
 
     def db_create(self) -> None:
         engine = self.args.type
+        kind = None if engine == "postgresql" else next(
+            (i for i in self.client.database_types(self.args.project) if i["engine"] == engine), None)
+        if kind and not kind["backups"] and not self.args.yes:
+            print(f"{kind['label']} is a cache of {kind['limitBytes'] // 1048576} MiB. It has no backups and no restore, and a "
+                  "restart empties it. When it is full, it removes the keys used least recently.", file=sys.stderr)
+            if not sys.stdin.isatty() or input("Create it? [y/N] ").strip().lower() not in ("y", "yes"):
+                raise ApiError(400, "not_confirmed", "Nothing was created. Add --yes to accept this without a question.")
         self.said(self.client.create_database(self.args.project, self.args.name, engine),
                   f"Creating {self.args.name}. Your app receives {_connection({'engine': engine})} on its next deployment "
                   "after it is ready.")
@@ -624,7 +631,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     database = group("db", "Databases", App.db, project)
     add(database, "create", App.db_create, "Create a database", project, arg("name"),
-        arg("--type", default="postgresql", help="database type; \"ezytech db types PROJECT\" lists them (default: postgresql)"))
+        arg("--type", default="postgresql", help="database type; \"ezytech db types PROJECT\" lists them (default: postgresql)"),
+        arg("--yes", action="store_true", help="accept that a type without backups can lose its data"))
     add(database, "types", App.db_types, "List the database types you can create", project)
     add(database, "usage", App.db_usage, "Show storage use", project, arg("name"))
     add(database, "backup", App.db_backup, "Back up now", project, arg("name"))
