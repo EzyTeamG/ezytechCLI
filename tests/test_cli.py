@@ -427,6 +427,25 @@ class CliTests(unittest.TestCase):
         self.assertIn("Deploy to receive DATABASE_URL: web", self.run_cli("db", "status", "shop", "main")[1])
         database["connectionChangedAt"] = "2025-12-31T23:00:00Z"
         self.assertIn("Has DATABASE_URL: web", self.run_cli("db", "status", "shop", "main")[1])
+        database.update(engine="other", variable="OTHER_URL", dataBytes=3 * 1048576, limitBytes=256 * 1048576)
+        self.assertIn("Has OTHER_URL: web", self.run_cli("db", "status", "shop", "main")[1])
+        self.assertIn("3.0 MiB of 256 MiB", self.run_cli("db", "usage", "shop", "main")[1])
+        database["dataBytes"] = None
+        self.assertIn("Not measured yet", self.run_cli("db", "usage", "shop", "main")[1])
+
+    def test_a_database_type_is_chosen_from_the_servers_list(self):
+        self.api.routes[("POST", "/v1/auth/access-tokens")] = [(200, {"access_token": "short", "expires_in": 60})]
+        self.api.routes[("GET", f"/v1/projects/{PROJECT}/database-engines")] = [(200, {"items": [
+            {"engine": "mysql", "version": "8.4", "variable": "MYSQL_URL", "backups": True, "limitBytes": 1073741824}]})]
+        self.assertIn("MYSQL_URL", self.run_cli("db", "types", "shop")[1])
+        path = f"/v1/projects/{PROJECT}/databases"
+        self.api.routes[("POST", path)] = [(202, {"databaseId": DEPLOYMENT, "operationId": DEPLOYMENT, "status": "queued"})]
+        self.assertIn("MYSQL_URL", self.run_cli("db", "create", "shop", "main", "--type", "mysql")[1])
+        self.assertIn("DATABASE_URL", self.run_cli("db", "create", "shop", "main")[1])
+        self.assertEqual([call["body"] for call in self.api.sent("POST", path)],
+                         [{"engine": "mysql", "name": "main"}, {"engine": "postgresql", "name": "main", "version": "18.7"}])
+        self.api.routes[("POST", path)] = [(422, {"error": {"code": "engine_unavailable"}})]
+        self.assertIn("db types", self.run_cli("db", "create", "shop", "main", "--type", "nope")[2])
 
     def test_domains_show_the_records_to_add(self):
         self.api.routes[("POST", f"{BASE}/projects/{PROJECT}/domains")] = [(201, {

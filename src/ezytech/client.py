@@ -54,7 +54,10 @@ _NAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,48}[a-z0-9])?")
 
 # The database API sends a code without a sentence.
 _MESSAGES = {
-    "lab_capacity_reached": "This project already has the maximum number of databases: one, plus one restored copy.",
+    "lab_capacity_reached": "This project already has the maximum number of databases of this type: one, plus one restored copy.",
+    "engine_unavailable": "This database type is not available. Run \"ezytech db types PROJECT\" to see the types.",
+    "backup_unsupported": "This database is a cache. It has no backups.",
+    "name_in_use": "This project already has a database with that name.",
     "operation_conflict": "Another change to this database is still running. Try again when it is ready.",
 }
 
@@ -484,7 +487,7 @@ class Client:
                                  token=self._database_token[0], database=True)
             except ApiError as error:
                 # A new project reaches the database service a few seconds after it is created.
-                if error.status != 404 or path not in ("databases", "database-backups"):
+                if error.status != 404 or path not in ("databases", "database-backups", "database-engines"):
                     raise
                 if attempt == 4:
                     raise ApiError(404, "not_ready", f"Databases for {project} are not ready yet. "
@@ -497,8 +500,15 @@ class Client:
         return [{key: value for key, value in item.items() if key != "secretRef"}
                 for item in self._database("GET", project, "databases")["items"]]
 
-    def create_database(self, project: str, name: str) -> dict:
-        created = self._database("POST", project, "databases", {"engine": "postgresql", "version": "18.7", "name": name})
+    def database_types(self, project: str) -> list[dict]:
+        """The types this workspace can create, the variable each one arrives in, and whether it has backups."""
+        return self._database("GET", project, "database-engines")["items"]
+
+    def create_database(self, project: str, name: str, engine: str = "postgresql") -> dict:
+        body = {"engine": engine, "name": name}
+        if engine == "postgresql":
+            body["version"] = "18.7"  # servers before other types existed need it
+        created = self._database("POST", project, "databases", body)
         return {key: value for key, value in created.items() if key != "secretRef"}
 
     def database(self, project: str, name: str) -> dict:
@@ -506,7 +516,7 @@ class Client:
                      name, "databaseId", "name", "database")
 
     def database_delivery(self, project: str, name: str) -> dict:
-        """A database, and which services must be deployed again before they receive its DATABASE_URL."""
+        """A database, and which services must be deployed again before they receive its connection."""
         item, waiting, connected = self.database(project, name), [], []
         changed = item.get("connectionChangedAt")
         for service in self.services(project):
@@ -524,7 +534,9 @@ class Client:
         return parse.quote(self.database(project, name)["databaseId"], safe="")
 
     def database_usage(self, project: str, name: str) -> dict:
-        return self._database("GET", project, f"databases/{self._database_id(project, name)}/usage")
+        """The measured size, or None when it was not measured yet."""
+        item = self.database(project, name)
+        return {"name": item["name"], "usedBytes": item.get("dataBytes"), "limitBytes": item.get("limitBytes") or 1024 ** 3}
 
     def back_up_database(self, project: str, name: str) -> dict:
         return self._database("POST", project, f"databases/{self._database_id(project, name)}/backups")

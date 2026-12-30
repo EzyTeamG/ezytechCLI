@@ -1,6 +1,6 @@
 # ezytech
 
-Command line tool for [Ezytech](https://ezytech.dev). Deploy container images, follow them, and manage GitHub builds, variables, domains and PostgreSQL databases.
+Command line tool for [Ezytech](https://ezytech.dev). Deploy container images, follow them, and manage GitHub builds, variables, domains and databases.
 
 Ezytech is open by invitation, so you need an account first.
 
@@ -88,7 +88,7 @@ In `ezytech usage`, `unknown` means the day was not measured, which is not the s
 
 When the monthly budget is used up, Ezytech stops your apps and deletes nothing. An owner or admin raises the budget in the console; the CLI can only read it.
 
-Your app receives `DATABASE_URL` by itself on its next deployment. You never need to copy it.
+Your app receives a database's connection by itself on its next deployment, in the variable that `ezytech db types PROJECT` shows, such as `DATABASE_URL`. You never need to copy it. `ezytech db create PROJECT NAME --type TYPE` chooses the type; the default is PostgreSQL.
 
 ## Confirm in the console
 

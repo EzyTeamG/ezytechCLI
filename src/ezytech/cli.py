@@ -491,17 +491,22 @@ class App:
             [[i["name"], f"{i['engine']} {i['version']}", i["status"]] for i in items], ["DATABASE", "ENGINE", "STATUS"]))
 
     def db_create(self) -> None:
-        self.said(self.client.create_database(self.args.project, self.args.name),
-                  f"Creating {self.args.name}. Your app receives DATABASE_URL on its next deployment after it is ready.")
+        engine = self.args.type
+        self.said(self.client.create_database(self.args.project, self.args.name, engine),
+                  f"Creating {self.args.name}. Your app receives {_connection({'engine': engine})} on its next deployment "
+                  "after it is ready.")
+
+    def db_types(self) -> None:
+        self.show(self.client.database_types(self.args.project), lambda items: table(
+            [[i["engine"], i["version"], i["variable"], "yes" if i["backups"] else "no",
+              f"{i['limitBytes'] // 1048576} MiB"] for i in items], ["TYPE", "VERSION", "VARIABLE", "BACKUPS", "LIMIT"]))
 
     def db_usage(self) -> None:
         def render(data):
-            sizes = [i for i in data["items"] if i["metric"] == "database_data_bytes"]
-            if not sizes:
-                print("Not measured yet. A new database is measured within a few hours.")
+            if data["usedBytes"] is None:
+                print("Not measured yet. A new database is measured within a minute of being ready.")
                 return
-            last = max(sizes, key=lambda i: i["periodEnd"])
-            print(f"{last['value'] / 1048576:.1f} MiB of 1 GiB used, measured {last['periodEnd'][:16].replace('T', ' ')} UTC")
+            print(f"{data['usedBytes'] / 1048576:.1f} MiB of {data['limitBytes'] // 1048576} MiB used")
         self.show(self.client.database_usage(self.args.project, self.args.name), render)
 
     def db_backup(self) -> None:
@@ -515,7 +520,7 @@ class App:
     def db_restore(self) -> None:
         self.confirm(self.client.request_restore(self.args.project, self.args.backup, self.args.name),
                      f"Confirm the restore in the console. It creates a new database named {self.args.name}; "
-                     "the original stays, and DATABASE_URL moves to the copy on the next deployment.")
+                     "the original stays, and your app's connection moves to the copy on the next deployment.")
 
     def db_delete(self) -> None:
         self.confirm(self.client.request_database_delete(self.args.project, self.args.name),
@@ -523,12 +528,19 @@ class App:
 
     def db_status(self) -> None:
         def render(data) -> None:
+            variable = _connection(data["database"])
             print(f"{data['database']['name']}: {data['database']['status']}")
             if data["servicesWithConnection"]:
-                print("Has DATABASE_URL: " + ", ".join(clean(i) for i in data["servicesWithConnection"]))
+                print(f"Has {variable}: " + ", ".join(clean(i) for i in data["servicesWithConnection"]))
             if data["servicesToDeploy"]:
-                print("Deploy to receive DATABASE_URL: " + ", ".join(clean(i) for i in data["servicesToDeploy"]))
+                print(f"Deploy to receive {variable}: " + ", ".join(clean(i) for i in data["servicesToDeploy"]))
         self.show(self.client.database_delivery(self.args.project, self.args.name), render)
+
+
+def _connection(database: dict) -> str:
+    """The variable an app receives. The server names it; the rule covers a database that was only just asked for."""
+    engine = database.get("engine") or "postgresql"
+    return database.get("variable") or ("DATABASE_URL" if engine == "postgresql" else f"{engine.upper()}_URL")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -610,8 +622,10 @@ def build_parser() -> argparse.ArgumentParser:
     add(top, "usage", App.usage, "Show daily CPU, memory and data transfer",
         arg("--days", type=int, default=7, choices=range(1, 32), metavar="1-31"))
 
-    database = group("db", "PostgreSQL databases", App.db, project)
-    add(database, "create", App.db_create, "Create a database", project, arg("name"))
+    database = group("db", "Databases", App.db, project)
+    add(database, "create", App.db_create, "Create a database", project, arg("name"),
+        arg("--type", default="postgresql", help="database type; \"ezytech db types PROJECT\" lists them (default: postgresql)"))
+    add(database, "types", App.db_types, "List the database types you can create", project)
     add(database, "usage", App.db_usage, "Show storage use", project, arg("name"))
     add(database, "backup", App.db_backup, "Back up now", project, arg("name"))
     add(database, "backups", App.db_backups, "List backups", project)
